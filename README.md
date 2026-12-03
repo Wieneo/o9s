@@ -3,9 +3,8 @@
 > [!WARNING]
 > **This project is vibe coded and has not been tested in production.** It was written with an AI
 > assistant and tested against an in-memory fake OpenStack plus read-only checks on a real cloud.
-> The actions (delete, cleanup steps, reset state, failover, …) have **not** been exercised against a
-> real cloud. Use `--readonly` (deletes become dry runs) until you trust it, and double-check plans
-> before confirming them.
+> Use `--readonly` (deletes become dry runs) until you trust it, and double-check plans before
+> confirming them.
 
 A k9s-style terminal UI for OpenStack that puts **resource dependencies** first:
 load balancer → amphorae → compute instances → ports → networks, and back.
