@@ -629,3 +629,44 @@ func TestConsoleTail(t *testing.T) {
 	d.expect("● live", "heartbeat 4")
 	d.expectNot("new line")
 }
+
+func TestKindKeysInHelpLine(t *testing.T) {
+	d := startSized(t, true, 160, 30)
+	help := func() string { // the bottom line
+		lines := strings.Split(strings.TrimRight(d.screen(), "\n "), "\n")
+		return lines[len(lines)-1]
+	}
+	if h := help(); !strings.Contains(h, "L console log") || !strings.Contains(h, "H history") {
+		t.Errorf("server hovered, help line lacks L/H: %q", h)
+	}
+	d.press(":")
+	d.typ("lb")
+	d.press("enter")
+	if h := help(); !strings.Contains(h, "s LB health") || strings.Contains(h, "console log") {
+		t.Errorf("load balancer hovered: %q", h)
+	}
+	// Marked rows: what can be done with all of them.
+	d.press("space", "space")
+	if h := help(); !strings.Contains(h, "actions for 2 marked") || !strings.Contains(h, "delete 2 marked") || !strings.Contains(h, "esc clear marks") {
+		t.Errorf("marked rows: %q", h)
+	}
+	d.press("esc")
+	// A dangling reference: no actions, describe or delete – but a deleted
+	// server still has its history.
+	d.press(":")
+	d.typ("amph")
+	d.press("enter", "/")
+	d.typ("STANDALONE")
+	d.press("enter", "right")
+	d.expect("not found")
+	h := help()
+	if !strings.Contains(h, "H history") || strings.Contains(h, "actions") || strings.Contains(h, "describe") || strings.Contains(h, "L console") {
+		t.Errorf("missing server: %q", h)
+	}
+	// Narrow terminals keep "? more".
+	n := startSized(t, true, 70, 30)
+	lines := strings.Split(strings.TrimRight(n.screen(), "\n "), "\n")
+	if last := lines[len(lines)-1]; !strings.Contains(last, "? more") || strings.Contains(last, "…") {
+		t.Errorf("narrow help line: %q", last)
+	}
+}

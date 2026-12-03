@@ -258,7 +258,21 @@ func (m *Model) render() string {
 	if m.fullHelp {
 		helpView = m.help.FullHelpView(chunk(ks, 4))
 	} else {
-		helpView = m.help.ShortHelpView(ks[:min(len(ks), 7)])
+		// The first keys (the ones for the hovered resource come first), as
+		// many as fit, and always ? for the rest.
+		var short []key.Binding
+		seen := map[string]bool{keys.Help.Help().Key: true}
+		for _, k := range ks {
+			if h := k.Help().Key; !seen[h] && len(short) < 9 {
+				seen[h] = true
+				short = append(short, k)
+			}
+		}
+		helpView = m.help.ShortHelpView(append(short, keys.Help))
+		for len(short) > 1 && strings.Contains(ansi.Strip(helpView), "…") { // too wide: drop keys, keep ?
+			short = short[:len(short)-1]
+			helpView = m.help.ShortHelpView(append(short, keys.Help))
+		}
 	}
 	helpLines := strings.Split(lipgloss.NewStyle().PaddingLeft(1).Render(helpView), "\n")
 	bodyH := m.h - 2 - len(helpLines)

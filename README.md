@@ -64,6 +64,10 @@ columns shows the whole path (`depth 3  server web-1 › volume data-1 › snaps
   the path. In the full tree (`t`), resources that already appear higher up a branch are shown as
   `↩ above` and don't expand again.
 
+The bottom line shows the keys for what you have selected – `L`/`H` for a server, `s` for a load
+balancer, `a`/`ctrl+d` only when there are actions or the resource can be deleted, the bulk keys
+when rows are marked – and `?` lists the rest.
+
 | Key | |
 |---|---|
 | `↑` `↓` · `pgup` `pgdn` · `g` `G` | move |

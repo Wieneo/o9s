@@ -230,26 +230,41 @@ func (b *browse) keys() []key.Binding {
 	case b.focus == paneKinds:
 		ks = []key.Binding{keys.Move, keys.Deeper, keys.GoTo}
 	case b.focus == paneRelations:
-		ks = []key.Binding{keys.Move, keys.Follow, keys.Close, keys.Actions, keys.Describe, keys.Tree, keys.Delete}
-		if r, ok := b.relTarget(); ok && r.Kind == resource.KindServer {
-			ks = slices.Insert(ks, 4, keys.History, keys.Logs)
-		}
-	default:
-		ks = []key.Binding{keys.Move, keys.Relations, keys.Actions, keys.Mark, keys.Filter, keys.Describe, keys.Sidebar}
-		if r, ok := b.selected(); ok {
-			switch r.Kind {
-			case resource.KindLoadBalancer:
-				ks = append(ks, keys.Health)
-			case resource.KindServer:
-				ks = append(ks, keys.History, keys.Logs)
+		// What the highlighted relation offers (the bottom line shows only
+		// the first few keys, so they come first).
+		ks = []key.Binding{keys.Move}
+		if r, ok := b.relTarget(); ok {
+			if !r.Missing {
+				ks = append(ks, keys.Follow)
 			}
+			ks = append(ks, resourceKeys(r)...)
 		}
-		ks = append(ks, keys.Delete, keys.MarkAll, keys.Tree)
+		ks = append(ks, keys.Close)
+	default:
+		ks = []key.Binding{keys.Move}
+		t := b.tab()
+		if n := len(t.marks); n > 0 { // what can be done with the marked rows
+			ts := b.targets()
+			if len(commonActions(ts)) > 0 {
+				ks = append(ks, key.NewBinding(key.WithKeys("a"), key.WithHelp("a", fmt.Sprintf("actions for %d marked", n))))
+			}
+			if !slices.ContainsFunc(ts, func(r resource.Resource) bool { return !canDelete(r) }) {
+				ks = append(ks, key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", fmt.Sprintf("delete %d marked", n))))
+			}
+			ks = append(ks, keys.Mark, key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "clear marks")))
+		} else if r, ok := b.selected(); ok {
+			if hasRelations(r) {
+				ks = append(ks, keys.Relations)
+			}
+			ks = append(ks, resourceKeys(r)...)
+			ks = append(ks, keys.Mark)
+		}
+		ks = append(ks, keys.Filter, keys.Sidebar, keys.MarkAll)
 	}
 	if n := len(b.history); n > 0 { // esc returns to where the last jump came from
 		ks = append(ks, key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back to "+b.history[n-1].label)))
 	}
-	return append(ks, keys.GoTo, keys.Project, keys.Help, keys.Copy, keys.Refresh, keys.PgUp, keys.PgDown, keys.Top, keys.Bottom, keys.Quit)
+	return append(ks, keys.GoTo, keys.Project, keys.Help, keys.Refresh, keys.PgUp, keys.PgDown, keys.Top, keys.Bottom, keys.Quit)
 }
 
 func (b *browse) init(m *Model) tea.Cmd {
@@ -630,18 +645,9 @@ func (b *browse) listKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		if ts := b.targets(); len(ts) > 0 {
 			return m.deleteFlow(ts)
 		}
-	case key.Matches(msg, keys.Health):
-		if r, ok := b.selected(); ok && r.Kind == resource.KindLoadBalancer {
-			return push(newHealth(r))
-		}
-	case key.Matches(msg, keys.Logs):
-		if r, ok := b.selected(); ok && r.Kind == resource.KindServer {
-			return push(newConsole(r))
-		}
-	case key.Matches(msg, keys.History):
-		if r, ok := b.selected(); ok && r.Kind == resource.KindServer {
-			return push(newHistory(r))
-		}
+	case len(t.marks) == 0 && b.viewKey(msg) != nil:
+		r, _ := b.selected()
+		return push(b.viewKey(msg).open(r))
 	case key.Matches(msg, keys.Sidebar):
 		b.focus = paneKinds
 	case key.Matches(msg, keys.Filter):
@@ -667,6 +673,74 @@ func (b *browse) listKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+// kindView is a screen for one kind of resource, opened by a key on the
+// hovered resource – in the list or among the relations.
+type kindView struct {
+	kind    resource.Kind
+	key     key.Binding
+	missing bool // also for resources that no longer exist
+	open    func(resource.Resource) screen
+}
+
+var kindViews = []kindView{
+	{kind: resource.KindServer, key: keys.Logs, open: func(r resource.Resource) screen { return newConsole(r) }},
+	// Nova keeps the history of deleted servers: who deleted it?
+	{kind: resource.KindServer, key: keys.History, missing: true, open: func(r resource.Resource) screen { return newHistory(r) }},
+	{kind: resource.KindLoadBalancer, key: keys.Health, open: func(r resource.Resource) screen { return newHealth(r) }},
+}
+
+// viewFor is the kind view msg opens on r, if any.
+func viewFor(msg tea.KeyPressMsg, r resource.Resource) *kindView {
+	for i, v := range kindViews {
+		if v.kind == r.Kind && (v.missing || !r.Missing) && key.Matches(msg, v.key) {
+			return &kindViews[i]
+		}
+	}
+	return nil
+}
+
+func (b *browse) viewKey(msg tea.KeyPressMsg) *kindView {
+	r, ok := b.selected()
+	if !ok {
+		return nil
+	}
+	return viewFor(msg, r)
+}
+
+func canDelete(r resource.Resource) bool {
+	sp := resource.SpecFor(r.Kind)
+	if sp == nil || r.Missing {
+		return false
+	}
+	_, ok := sp.Action("delete", r)
+	return ok
+}
+
+// resourceKeys are the keys that do something for r: its kind's views, then
+// actions, describe, delete and the tree – only those that apply.
+func resourceKeys(r resource.Resource) []key.Binding {
+	var ks []key.Binding
+	for _, v := range kindViews {
+		if v.kind == r.Kind && (v.missing || !r.Missing) {
+			ks = append(ks, v.key)
+		}
+	}
+	if r.Missing {
+		return append(ks, keys.Copy)
+	}
+	if sp := resource.SpecFor(r.Kind); sp != nil && len(sp.ActionsFor(r)) > 0 {
+		ks = append(ks, keys.Actions)
+	}
+	ks = append(ks, keys.Describe)
+	if canDelete(r) {
+		ks = append(ks, keys.Delete)
+	}
+	if hasRelations(r) {
+		ks = append(ks, keys.Tree)
+	}
+	return append(ks, keys.Copy)
+}
+
 // relTarget is the highlighted related resource, or the subject itself
 // while a heading is highlighted.
 func (b *browse) relTarget() (resource.Resource, bool) {
@@ -689,10 +763,8 @@ func (b *browse) relationsKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		target = *cur.item
 	}
 	switch {
-	case key.Matches(msg, keys.History) && target.Kind == resource.KindServer:
-		return push(newHistory(target)) // also for deleted servers: who deleted it?
-	case key.Matches(msg, keys.Logs) && target.Kind == resource.KindServer && !target.Missing:
-		return push(newConsole(target))
+	case viewFor(msg, target) != nil:
+		return push(viewFor(msg, target).open(target))
 	case key.Matches(msg, keys.Up):
 		b.relCur = max(0, b.relCur-1)
 	case key.Matches(msg, keys.Down):
