@@ -670,3 +670,13 @@ func TestKindKeysInHelpLine(t *testing.T) {
 		t.Errorf("narrow help line: %q", last)
 	}
 }
+
+func TestSidebarWraps(t *testing.T) {
+	d := startSized(t, true, 160, 40)
+	d.press("left") // the sidebar, on Servers – its first entry
+	d.expect("▌ Servers")
+	d.press("up")
+	d.expect("▌ Consistency")
+	d.press("down")
+	d.expect("▌ Servers")
+}

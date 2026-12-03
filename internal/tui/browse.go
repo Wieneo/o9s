@@ -554,8 +554,10 @@ func (b *browse) selectNav(m *Model, i int) tea.Cmd {
 }
 
 func (b *browse) kindsKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
-	step := func(dir int) tea.Cmd {
-		for i := b.sel + dir; i >= 0 && i < len(b.nav); i += dir {
+	step := func(dir int) tea.Cmd { // wraps around at both ends
+		n := len(b.nav)
+		for k, i := 1, b.sel; k < n; k++ {
+			i = (i + dir + n) % n
 			if b.nav[i].tab != nil {
 				return b.selectNav(m, i)
 			}
