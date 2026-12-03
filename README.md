@@ -81,6 +81,7 @@ when rows are marked – and `?` lists the rest.
 | `space` · `ctrl+a` | mark · mark all (bulk actions and deletes; `esc` clears) |
 | `s` · `L` · `H` | load balancer health tree · server console (tail) · server history |
 | `t` · `d` · `c` | full relations tree · describe (YAML) · copy ID |
+| `!` · `x` | messages (with the API's whole answer and the request ID) · dismiss an error |
 | `r` · `?` · `q` | refresh · all keys · quit |
 
 ## Features
@@ -137,6 +138,10 @@ when rows are marked – and `?` lists the rest.
   NO NODES = hibernated?, ORPHANED = leftovers).
 - **Projects** – `p` lists the projects you can use (all of them for admins), searchable by name,
   ID or description; `enter` re-authenticates into the project and reloads everything.
+- **Readable errors** – errors stay until dismissed (`x`) and wrap instead of being cut off; a list
+  that fails to load shows the whole error. `!` lists every message with what the toast had no
+  room for: the API's message, status, request and **request ID** – the one to grep for in the
+  service's logs (`c` copies it).
 - **Admin and non-admin** – admin-only data (amphorae, hypervisor hosts) is requested anyway and
   degrades gracefully: `Amphorae forbidden – admin only?`, empty admin columns are hidden.
 

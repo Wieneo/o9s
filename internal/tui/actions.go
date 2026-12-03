@@ -337,8 +337,9 @@ func (m *Model) actionForm(rs []resource.Resource, act resource.Action, f resour
 // --- running actions --------------------------------------------------------------------------
 
 type actionDoneMsg struct {
-	text   string
-	failed []string
+	text    string
+	failed  []string // one line each
+	details []string // the whole story each, for the message log
 }
 
 // execute runs fn for each resource in the background (a few at a time) and
@@ -347,10 +348,11 @@ func (m *Model) execute(rs []resource.Resource, verb string, fn func(context.Con
 	what := describeTargets(rs)
 	return tea.Batch(m.notify(toastInfo, verb+" "+what+"…"), func() tea.Msg {
 		var (
-			mu     sync.Mutex
-			failed []string
-			wg     sync.WaitGroup
-			sem    = make(chan struct{}, 4)
+			mu      sync.Mutex
+			failed  []string
+			details []string
+			wg      sync.WaitGroup
+			sem     = make(chan struct{}, 4)
 		)
 		for _, r := range rs {
 			wg.Go(func() {
@@ -361,12 +363,13 @@ func (m *Model) execute(rs []resource.Resource, verb string, fn func(context.Con
 				if err := fn(ctx, r); err != nil {
 					mu.Lock()
 					failed = append(failed, label(r)+": "+resource.ShortError(err))
+					details = append(details, label(r)+":\n"+resource.ErrorDetail(err))
 					mu.Unlock()
 				}
 			})
 		}
 		wg.Wait()
-		return actionDoneMsg{text: verb + " " + what, failed: failed}
+		return actionDoneMsg{text: verb + " " + what, failed: failed, details: details}
 	})
 }
 

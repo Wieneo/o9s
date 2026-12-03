@@ -263,6 +263,9 @@ func ShortError(err error) string {
 	case err == nil:
 		return ""
 	case IsForbidden(err):
+		if msg := apiMessage(err); msg != "" {
+			return "forbidden: " + msg // usually names the policy
+		}
 		return "forbidden (insufficient privileges)"
 	case IsNotFound(err):
 		return "not found"
@@ -285,6 +288,42 @@ func ShortError(err error) string {
 		msg = msg[:i]
 	}
 	return msg
+}
+
+// ErrorDetail is the whole story of an error, for the message log: the
+// API's message, the status, the request and the request ID to look up in
+// the service's logs.
+func ErrorDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	var u gophercloud.ErrUnexpectedResponseCode
+	if !errors.As(err, &u) {
+		return err.Error()
+	}
+	var b strings.Builder
+	if msg := apiMessage(err); msg != "" {
+		b.WriteString(msg + "\n")
+	} else if body := strings.TrimSpace(string(u.Body)); body != "" {
+		b.WriteString(body + "\n")
+	}
+	fmt.Fprintf(&b, "HTTP %d %s · %s %s", u.Actual, http.StatusText(u.Actual), u.Method, u.URL)
+	for _, h := range []string{"X-Openstack-Request-Id", "X-Compute-Request-Id", "X-Request-Id"} {
+		if id := u.ResponseHeader.Get(h); id != "" {
+			b.WriteString("\nrequest ID " + id)
+			break
+		}
+	}
+	return b.String()
+}
+
+// apiMessage is the message in an API error response, if any.
+func apiMessage(err error) string {
+	var u gophercloud.ErrUnexpectedResponseCode
+	if !errors.As(err, &u) {
+		return ""
+	}
+	return extractMessage(strings.TrimSpace(string(u.Body)))
 }
 
 // --- helpers ------------------------------------------------------------------

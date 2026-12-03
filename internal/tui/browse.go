@@ -452,7 +452,7 @@ func (b *browse) update(m *Model, msg tea.Msg) tea.Cmd {
 					}
 				}
 				if msg.err != nil && t == b.tab() {
-					cmds = append(cmds, m.notify(toastWarn, t.title+": "+resource.ShortError(msg.err)))
+					cmds = append(cmds, m.report(toastWarn, t.title+": "+resource.ShortError(msg.err), resource.ErrorDetail(msg.err)))
 				}
 			}
 			if b.pending != nil && t == b.tab() {
@@ -1389,8 +1389,12 @@ func (b *browse) table(m *Model, t *tab, w, h int, focused bool) []string {
 		return fill(nil, h)
 	}
 	switch {
-	case t.err != nil:
-		return fill([]string{"  " + th.fg(th.bad).Render("✕ "+resource.ShortError(t.err))}, h)
+	case t.err != nil: // the whole error: it is the only thing this list has to say
+		out := []string{"  " + th.fg(th.bad).Bold(true).Render("✕ "+t.title+" could not be loaded"), ""}
+		for _, l := range strings.Split(lipgloss.NewStyle().Width(max(20, w-6)).Render(resource.ErrorDetail(t.err)), "\n") {
+			out = append(out, "  "+th.fg(th.text).Render(l))
+		}
+		return fill(append(out, "", "  "+th.fg(th.muted).Render("r tries again")), h)
 	case t.loaded.IsZero() && t.lazy && !t.loading:
 		out := []string{"  " + th.fg(th.text).Bold(true).Render(t.title) + th.fg(th.muted).Render(" runs once the lists above have loaded"), ""}
 		for _, l := range strings.Split(lipgloss.NewStyle().Width(max(20, w-4)).Render(t.about), "\n") {

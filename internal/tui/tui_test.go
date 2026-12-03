@@ -696,3 +696,27 @@ func TestSidebarWraps(t *testing.T) {
 	d.press("down")
 	d.expect("▌ Servers")
 }
+
+func TestErrorsCanBeRead(t *testing.T) {
+	d := startSized(t, true, 160, 40)
+	msg := "Cannot 'start' instance db-1 while it is in task_state powering-on: an earlier start is still running on compute-07"
+	d.cloud.Fail("POST", "/action", 409, msg)
+	d.press("a", "s", "tab", "enter") // start db-1
+	// The toast wraps instead of cutting, and stays until dismissed.
+	d.expect("Starting server db-1: 1 failed", "db-1: HTTP 409", "still running on", "x dismiss · ! details")
+	d.press("x")
+	d.expectNot("x dismiss")
+	// ! has the whole story, including the request ID for the service logs;
+	// opening it counts as read.
+	d.press("!")
+	d.expect("Messages", msg, "HTTP 409 Conflict · POST", "/servers/"+fc.ServerDB1+"/action", "request ID req-")
+	d.press("esc")
+	d.expectNot("x dismiss")
+
+	// A list that cannot be loaded says why, in full.
+	d.cloud.Fail("GET", "/routers", 503, "Neutron server is temporarily unavailable, try again later")
+	d.press(":")
+	d.typ("rout")
+	d.press("enter", "r")
+	d.expect("Routers could not be loaded", "Neutron server is temporarily unavailable", "HTTP 503", "r tries again")
+}

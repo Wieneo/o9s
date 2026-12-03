@@ -4,6 +4,7 @@
 package fakecloud
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/json"
@@ -47,6 +48,7 @@ type Cloud struct {
 	data    map[string][]map[string]any
 	calls   []Call
 	lists   map[string]int // list requests per collection
+	fails   []failure      // injected API errors (Fail)
 	console map[string]int // console requests per server
 	token   string         // project ID of the most recent token
 }
@@ -94,6 +96,20 @@ func (c *Cloud) Calls() []Call {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.calls)
+}
+
+type failure struct {
+	method, path string
+	code         int
+	message      string
+}
+
+// Fail makes the next request whose method matches and whose path contains
+// path fail like a real API would: an error document and a request ID.
+func (c *Cloud) Fail(method, path string, code int, message string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.fails = append(c.fails, failure{method, path, code, message})
 }
 
 // Lists returns how often a collection was listed.
@@ -168,6 +184,15 @@ func (c *Cloud) serve(w http.ResponseWriter, r *http.Request) {
 	defer c.mu.Unlock()
 
 	body, _ := io.ReadAll(r.Body)
+	w.Header().Set("X-Openstack-Request-Id", "req-"+ID(fmt.Sprint(r.Method, r.URL.Path, len(c.calls))))
+	for i, f := range c.fails {
+		if f.method == r.Method && strings.Contains(r.URL.Path, f.path) {
+			c.fails = slices.Delete(c.fails, i, i+1)
+			key := map[int]string{400: "badRequest", 403: "forbidden", 404: "itemNotFound", 409: "conflictingRequest"}[f.code]
+			writeJSON(w, f.code, map[string]any{cmp.Or(key, "computeFault"): map[string]any{"code": f.code, "message": f.message}})
+			return
+		}
+	}
 	if r.Method != http.MethodGet && !strings.HasSuffix(r.URL.Path, "/auth/tokens") {
 		c.calls = append(c.calls, Call{r.Method, r.URL.Path, string(body)})
 	}

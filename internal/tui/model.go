@@ -72,14 +72,41 @@ type Model struct {
 	typing   bool // a text input has focus: single-letter keys go to it
 	toast    *toast
 	toastSeq int
-	modal    modal // menu, dialog or form over the current screen
+	modal    modal      // menu, dialog or form over the current screen
+	log      []logEntry // every message shown, for ! (newest last)
 }
 
+// logEntry is a message as shown, with the details that did not fit.
+type logEntry struct {
+	at     time.Time
+	level  toastLevel
+	text   string
+	detail string
+}
+
+var (
+	keyDismiss  = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "dismiss error"))
+	keyMessages = key.NewBinding(key.WithKeys("!"), key.WithHelp("!", "messages"))
+)
+
 // notify shows a toast in the top-right corner.
-func (m *Model) notify(level toastLevel, text string) tea.Cmd {
+func (m *Model) notify(level toastLevel, text string) tea.Cmd { return m.report(level, text, "") }
+
+// failed reports an error with its details (see resource.ErrorDetail).
+func (m *Model) failed(what string, err error) tea.Cmd {
+	return m.report(toastErr, what+": "+resource.ShortError(err), resource.ErrorDetail(err))
+}
+
+// report shows a toast and keeps it in the message log. Errors stay until
+// dismissed (x) or replaced; everything else fades.
+func (m *Model) report(level toastLevel, text, detail string) tea.Cmd {
+	m.log = append(m.log, logEntry{time.Now(), level, text, detail})
+	if len(m.log) > 200 {
+		m.log = m.log[len(m.log)-200:]
+	}
 	m.toastSeq++
 	m.toast = &toast{level, text, m.toastSeq}
-	if m.opts.ToastTTL <= 0 {
+	if m.opts.ToastTTL <= 0 || level == toastErr {
 		return nil
 	}
 	seq := m.toastSeq
@@ -148,7 +175,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case projectSwitchedMsg:
 		if msg.err != nil {
-			return m, m.notify(toastErr, "Switching project failed: "+resource.ShortError(msg.err))
+			return m, m.failed("Switching project failed", msg.err)
 		}
 		// A new scope: start over with fresh lists.
 		m.sess = msg.sess
@@ -163,12 +190,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case choicesReadyMsg:
 		if msg.err != nil {
-			return m, m.notify(toastErr, msg.act.Name+": "+resource.ShortError(msg.err))
+			return m, m.failed(msg.act.Name, msg.err)
 		}
 		return m, m.choiceMenu(msg.rs, msg.act, msg.choices)
 	case formReadyMsg:
 		if msg.err != nil {
-			return m, m.notify(toastErr, msg.act.Name+": "+resource.ShortError(msg.err))
+			return m, m.failed(msg.act.Name, msg.err)
 		}
 		return m, m.actionForm(msg.rs, msg.act, msg.form)
 	case plansMsg:
@@ -183,7 +210,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, s := range m.stack {
 			cmds = append(cmds, s.update(m, msg))
 		}
-		return m, tea.Batch(append(cmds, m.notify(level, text), m.spinCmd())...)
+		return m, tea.Batch(append(cmds, m.report(level, text, strings.Join(msg.details, "\n\n")), m.spinCmd())...)
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
@@ -192,6 +219,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.modal.update(m, msg), m.spinCmd())
 		}
 		switch {
+		case !m.typing && m.toast != nil && m.toast.level == toastErr && key.Matches(msg, keyDismiss):
+			m.toast = nil
+			return m, nil
+		case !m.typing && key.Matches(msg, keyMessages):
+			if _, open := m.top().(*messagesScreen); !open {
+				m.toast = nil
+				return m, push(&messagesScreen{})
+			}
+			return m, nil
 		case !m.typing && key.Matches(msg, keys.Quit):
 			return m, tea.Quit
 		case !m.typing && key.Matches(msg, keys.Help):
@@ -260,6 +296,9 @@ func (m *Model) render() string {
 	if m.modal != nil {
 		ks = m.modal.keys()
 	}
+	if m.toast != nil && m.toast.level == toastErr && m.modal == nil {
+		ks = append([]key.Binding{keyDismiss, keyMessages}, ks...)
+	}
 	if m.fullHelp {
 		helpView = m.help.FullHelpView(chunk(ks, 4))
 	} else {
@@ -316,9 +355,19 @@ func (m *Model) toastBox() []string {
 	case toastErr:
 		icon, c = "✕", th.bad
 	}
-	text := ansi.Truncate(m.toast.text, max(10, m.w/2-6), "…")
+	// Wrapped, not cut: errors are worth reading. Very long ones end with a
+	// pointer to the message log.
+	width := max(20, min(90, m.w*3/5))
+	lines := strings.Split(lipgloss.NewStyle().Width(width).Render(m.toast.text), "\n")
+	if len(lines) > 6 {
+		lines = append(lines[:5], ansi.Truncate(lines[5], width-24, "…")+th.fg(th.muted).Render(" ! shows all of it"))
+	}
+	body := th.fg(c).Bold(true).Render(icon) + " " + th.fg(th.text).Render(strings.Join(lines, "\n  "))
+	if m.toast.level == toastErr {
+		body += "\n" + th.fg(th.muted).Render("  x dismiss · ! details")
+	}
 	st := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c).Padding(0, 1)
-	return strings.Split(st.Render(th.fg(c).Bold(true).Render(icon)+" "+th.fg(th.text).Render(text)), "\n")
+	return strings.Split(st.Render(body), "\n")
 }
 
 // overlayRight draws over onto the right end of base.
