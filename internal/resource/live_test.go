@@ -57,3 +57,22 @@ func TestLiveReadOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveChecks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	s, err := cloud.Connect(ctx, cloud.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, check := range map[string]func(context.Context, *cloud.Session) ([]resource.Resource, error){
+		"orphans": resource.Orphans, "consistency": resource.Inconsistencies,
+	} {
+		start := time.Now()
+		rs, err := check(ctx, s)
+		t.Logf("%s: %d findings in %dms %s", name, len(rs), time.Since(start).Milliseconds(), resource.ShortError(err))
+		for _, r := range rs {
+			t.Logf("    %s %s: %s → %s", r.Kind, r.Display(), r.Note, r.Fix)
+		}
+	}
+}

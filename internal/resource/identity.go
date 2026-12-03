@@ -157,3 +157,30 @@ func extractMessage(body string) string {
 	}
 	return ""
 }
+
+// Projects lists the projects the user can switch to: every project an
+// admin may see, otherwise the ones the user has a role in.
+func Projects(ctx context.Context, s *cloud.Session) ([]Resource, error) {
+	c, err := s.Identity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var all []projects.Project
+	if pages, err := projects.List(c, projects.ListOpts{}).AllPages(ctx); err == nil {
+		all, _ = projects.ExtractProjects(pages)
+	}
+	if len(all) == 0 {
+		pages, err := projects.ListAvailable(c).AllPages(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if all, err = projects.ExtractProjects(pages); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]Resource, 0, len(all))
+	for _, p := range all {
+		out = append(out, projectRes(p))
+	}
+	return out, nil
+}

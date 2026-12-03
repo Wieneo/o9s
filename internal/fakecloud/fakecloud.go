@@ -105,6 +105,24 @@ func (c *Cloud) Get(collection, id string) (map[string]any, bool) {
 	return nil, false
 }
 
+// Set changes fields of a stored object (for tests).
+func (c *Cloud) Set(collection, id string, fields map[string]any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, it := range c.data[collection] {
+		if it["id"] == id {
+			maps.Copy(it, fields)
+		}
+	}
+}
+
+// Drop removes a stored object without any checks (for tests).
+func (c *Cloud) Drop(collection, id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.data[collection] = slices.DeleteFunc(c.data[collection], func(it map[string]any) bool { return it["id"] == id })
+}
+
 // --- HTTP --------------------------------------------------------------------
 
 type route struct {

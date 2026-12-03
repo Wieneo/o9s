@@ -82,6 +82,9 @@ var (
 	VolStuck  = ID("volume/stuck-detaching")
 	SnapStuck = ID("snapshot/stuck-deleting")
 
+	// Cinder: in-use on web-1; Nova's web-1 does not have it.
+	VolStale = ID("volume/logs-1")
+
 	VolData    = ID("volume/data-1")
 	VolDBRoot  = ID("volume/db-root")
 	VolScratch = ID("volume/scratch")
@@ -304,6 +307,7 @@ func fixtures() map[string][]map[string]any {
 	d["loadbalancers"][0]["pools"] = []any{map[string]any{"id": PoolWeb}}
 	shootLB := d["loadbalancers"][2]
 	shootLB["vip_subnet_id"], shootLB["vip_network_id"] = SubShoot, NetShoot
+	shootLB["provider"] = "ovn" // no amphorae
 	shootLB["description"] = "Kubernetes external service ingress/nginx from cluster " + Shoot
 	add("listeners", map[string]any{"id": Listener80, "name": "http-80", "project_id": ProjectDemo, "protocol": "HTTP", "protocol_port": 80,
 		"default_pool_id": PoolWeb, "loadbalancers": []any{map[string]any{"id": LBWeb}}, "pools": []any{map[string]any{"id": PoolWeb}},
@@ -362,6 +366,7 @@ func fixtures() map[string][]map[string]any {
 		vol(VolData, "data-1", "in-use", 20, "false", ServerWeb1, "/dev/vdb"),
 		root,
 		vol(VolScratch, "scratch", "available", 100, "false", "", ""),
+		vol(VolStale, "logs-1", "in-use", 50, "false", ServerWeb1, "/dev/vdc"),
 		nodeRoot,
 		pvc,
 	)

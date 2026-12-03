@@ -66,7 +66,8 @@ type Resource struct {
 	Info      string   // short summary shown next to the name in trees
 	Raw       any      // the gophercloud struct, shown by "describe"
 	Missing   bool     // referenced by another resource but not found
-	Note      string   // why it is listed, in find/orphans results
+	Note      string   // why it is listed, in find/orphans/consistency results
+	Fix       string   // a suggested remedy, in consistency results
 }
 
 func (r Resource) Ref() Ref { return Ref{Kind: r.Kind, ID: r.ID, ParentID: r.ParentID} }

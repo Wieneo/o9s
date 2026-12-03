@@ -1,0 +1,461 @@
+package tui
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	fc "github.com/Wieneo/o9s/internal/fakecloud"
+)
+
+// The model is driven directly: messages in, commands run synchronously,
+// their results fed back. Spinner ticks are dropped (they never end).
+
+type driver struct {
+	t     *testing.T
+	m     *Model
+	cloud *fc.Cloud
+}
+
+func start(t *testing.T, admin bool) *driver { return startSized(t, admin, 140, 44) }
+
+func startSized(t *testing.T, admin bool, w, h int) *driver {
+	return startWith(t, admin, w, h, Options{})
+}
+
+func startWith(t *testing.T, admin bool, w, h int, opts Options) (d *driver) {
+	t.Helper()
+	f := fc.New(fc.Options{Admin: admin})
+	t.Cleanup(f.Close)
+	s, err := f.Session(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d = &driver{t: t, m: New(s, opts), cloud: f}
+	d.send(tea.WindowSizeMsg{Width: w, Height: h})
+	d.run(d.m.Init())
+	d.press("right") // from the sidebar into the server list
+	return d
+}
+
+func (d *driver) send(msg tea.Msg) {
+	_, cmd := d.m.Update(msg)
+	d.run(cmd)
+}
+
+func (d *driver) run(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	var msg tea.Msg
+	select {
+	case msg = <-done:
+	case <-time.After(10 * time.Second):
+		d.t.Fatal("command did not finish")
+	}
+	switch msg := msg.(type) {
+	case nil:
+	case tea.BatchMsg:
+		for _, c := range msg {
+			d.run(c)
+		}
+	default:
+		if strings.Contains(reflect.TypeOf(msg).PkgPath(), "spinner") || reflect.TypeOf(msg).Name() == "backgroundColorMsg" {
+			return
+		}
+		d.send(msg)
+	}
+}
+
+func (d *driver) press(keys ...string) {
+	for _, k := range keys {
+		var msg tea.KeyPressMsg
+		switch k {
+		case "enter":
+			msg = tea.KeyPressMsg{Code: tea.KeyEnter}
+		case "esc":
+			msg = tea.KeyPressMsg{Code: tea.KeyEscape}
+		case "tab":
+			msg = tea.KeyPressMsg{Code: tea.KeyTab}
+		case "down":
+			msg = tea.KeyPressMsg{Code: tea.KeyDown}
+		case "up":
+			msg = tea.KeyPressMsg{Code: tea.KeyUp}
+		case "right":
+			msg = tea.KeyPressMsg{Code: tea.KeyRight}
+		case "left":
+			msg = tea.KeyPressMsg{Code: tea.KeyLeft}
+		case "shift+tab":
+			msg = tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
+		case "space":
+			msg = tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+		case "ctrl+a", "ctrl+d", "ctrl+k":
+			msg = tea.KeyPressMsg{Code: rune(k[5]), Mod: tea.ModCtrl}
+		default:
+			r := []rune(k)[0]
+			msg = tea.KeyPressMsg{Code: r, Text: k}
+		}
+		d.send(msg)
+	}
+}
+
+func (d *driver) typ(s string) {
+	for _, r := range s {
+		d.press(string(r))
+	}
+}
+
+func (d *driver) screen() string { return ansi.Strip(d.m.render()) }
+
+func (d *driver) expect(subs ...string) {
+	d.t.Helper()
+	scr := d.screen()
+	for _, s := range subs {
+		if !strings.Contains(scr, s) {
+			d.t.Fatalf("missing %q on screen:\n%s", s, scr)
+		}
+	}
+}
+
+func (d *driver) expectNot(sub string) {
+	d.t.Helper()
+	if strings.Contains(d.screen(), sub) {
+		d.t.Fatalf("unexpected %q on screen:\n%s", sub, d.screen())
+	}
+}
+
+func TestColumnsNavigation(t *testing.T) {
+	d := startSized(t, true, 180, 40)
+	// Sidebar with groups, counts and health dots, and the list – nothing
+	// on the right until you ask for it.
+	d.expect("COMPUTE", "LOAD BALANCING", "HEALTH", "Orphans", "Servers  4", "db-1", "web-1", "› ")
+	d.expectNot("╭─ db-1")
+	d.expectNot("POWER")
+	for _, gone := range []string{"Flavors", "Images", "Listeners", "Pools", "Health monitors"} {
+		d.expectNot(gone) // rarely browsed kinds live in the palette
+	}
+
+	// Scrolling does not fetch relations.
+	d.press("down", "down") // web-1
+	if n := len(d.m.stack[0].(*browse).previews); n != 0 {
+		t.Fatalf("relations were fetched while scrolling (%d)", n)
+	}
+
+	// → loads the relations and moves into them.
+	d.press("right")
+	d.expect("Floating IPs  1", "203.0.113.11", "LB pool members", "→ search")
+
+	// Pick data-1, → jumps to it: Volumes list, data-1 selected, its relations open.
+	d.press("down", "down", "down", "down", "down")
+	d.expect("▌ ● data-1")
+	d.press("right")
+	d.expect("Volumes  7", "depth 2", "server web-1 › volume data-1", " in-use ", "Snapshots  1", "data-1-nightly")
+	// esc returns to web-1 in the server list.
+	d.press("esc")
+	d.expect("Servers  4", "╭─ web-1 ─")
+	d.expectNot("depth 2")
+
+	// Lazy relations are searched on request.
+	for i := 0; i < 10; i++ {
+		d.press("down")
+	}
+	d.press("enter")
+	d.expect("LB pool members  1")
+
+	// ← back to the list closes the relations column, ← to the sidebar,
+	// ↓ picks the next kind.
+	d.press("left")
+	d.expectNot("╭─ web-1")
+	d.press("left", "down")
+	d.expect("Networks  3", "private")
+	d.expectNot("Flavors")
+
+	// Kinds outside the sidebar are one palette jump away.
+	d.press(":")
+	d.typ("flav")
+	d.press("enter")
+	d.expect("MORE", "Flavors  3", "m1.small")
+	d.press(":")
+	d.typ("img")
+	d.press("enter")
+	d.expect("Images  2", "ubuntu-24.04")
+	d.expectNot("Flavors  3") // the previous extra list made room
+}
+
+func TestFilterAndPalette(t *testing.T) {
+	d := start(t, true)
+	d.press("/")
+	d.typ("web")
+	d.expect("/ web", "web-1", "web-2")
+	d.press("enter")
+	d.expect("2 of 4 · filter web")
+	d.expectNot("db-1")
+	d.press("esc")
+	d.expect("3 ok · 1 off")
+
+	d.press(":")
+	d.typ("vol")
+	d.expect("go to", "Volumes", "Storage", "Find “vol”")
+	d.press("enter")
+	d.expect("Volumes  7", "stuck-detaching", "detaching (")
+
+	d.press(":")
+	d.typ("10.0.0.30")
+	d.press("enter")
+	d.expect("10.0.0.30  6", "VIP address", "web-lb", "amphora VIP")
+}
+
+func TestTreeAndDescribe(t *testing.T) {
+	d := start(t, true)
+	d.press(":")
+	d.typ("lb")
+	d.press("enter", "down", "down") // web-lb
+	d.press("t")
+	d.expect("Relations  ·  lb web-lb", "Listeners", "http-80", "Amphorae  2", "MASTER", "BACKUP", "Load balancers › relations")
+	for i := 0; i < 6; i++ {
+		d.press("down")
+	}
+	d.press("enter")
+	d.expect("Instance  1", "amphora-"+fc.Amphora1, "Ports  2")
+	d.press("d")
+	d.expect("Describe  ·  amphora", "loadbalancer_id: "+fc.LBWeb, "relations › describe")
+	d.press("esc")
+	d.expect("Relations  ·  lb web-lb")
+	d.press("esc")
+	d.expect("Load balancers  3")
+}
+
+func TestOrphansAndNonAdmin(t *testing.T) {
+	d := start(t, true)
+	d.press(":")
+	d.typ("orph")
+	d.press("enter")
+	d.expect("Orphans  10", "REASON", "unattached floating IP", "stuck in detaching", "amphora's VM no longer exists")
+
+	// Non-admins get no Amphorae entry and a clear message for the relation.
+	u := startSized(t, false, 180, 40)
+	u.expectNot("Amphorae")
+	u.press(":")
+	u.typ("lb")
+	u.press("enter", "down", "down", "right")
+	u.expect("╭─ web-lb", "Amphorae  forbidden – admin only?")
+}
+
+func TestNarrowShowsOneColumn(t *testing.T) {
+	d := startSized(t, true, 80, 30)
+	d.expect("Servers  4", "db-1")
+	d.expectNot("╭─ db-1") // relations are off-screen …
+	d.press("right")
+	d.expect("╭─ db-1", "Flavor  1") // … until you move there (and they load)
+	d.expectNot("Servers  4")
+}
+
+func TestCopyToast(t *testing.T) {
+	d := startSized(t, true, 180, 40)
+	d.press("c")
+	d.expect("✓ Copied ID of server db-1")
+	d.press("t")
+	d.expect("Relations  ·  server db-1", "Volumes  1 ")
+}
+
+func TestJumpOutsideTheList(t *testing.T) {
+	d := startSized(t, true, 180, 40)
+	// The MASTER amphora's VM lives in the Octavia service project, so it is
+	// not in the (project scoped) server list: the jump gets a list of its own.
+	d.press(":")
+	d.typ("amp")
+	d.press("enter")
+	d.expect("Amphorae  3")
+	d.press("down", "down", "right") // 9cee… = MASTER
+	d.expect("Instance  1", "amphora-"+fc.Amphora1)
+	d.press("right")
+	d.expect("MORE", "Ports  2", "172.16.0.5", "depth 2", "amphora 9cee7f7f…")
+	d.press("esc")
+	d.expect("Amphorae  3", "Instance  1")
+
+	// Kinds outside the sidebar open under More: lb → pool.
+	d.press(":")
+	d.typ("lb")
+	d.press("enter", "down", "down", "right") // web-lb
+	d.press("down", "right")                  // Pools → web-pool
+	d.expect("Pools  1", "web-pool", "Members  2", "Health monitor  1")
+}
+
+func TestProjectSwitch(t *testing.T) {
+	d := startSized(t, true, 160, 40)
+	d.expect("demo · RegionOne · demo", "Servers  4")
+	d.press("p")
+	d.expect("switch project (2)", "demo", "● current", "service", "Octavia service project")
+	d.typ("serv")
+	d.expectNot("● current") // demo is filtered out
+	d.press("enter")
+	d.expect("Now in project service", "demo · RegionOne · service", "Servers  2", "amphora-9cee7f7f")
+
+	// The Projects list (via the palette) switches with → as well.
+	d.press(":")
+	d.typ("proj")
+	d.press("enter")
+	d.expect("Projects  2")
+	d.press("enter") // demo is first
+	d.expect("Now in project demo", "Servers  4")
+
+	// Non-admins see the projects they have a role in.
+	u := startSized(t, false, 160, 40)
+	u.press("p")
+	u.expect("switch project (1)", "● current")
+	u.expectNot("service")
+}
+
+func TestStartsInTheSidebar(t *testing.T) {
+	f := fc.New(fc.Options{Admin: true})
+	t.Cleanup(f.Close)
+	sess, err := f.Session(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &driver{t: t, m: New(sess, Options{})}
+	d.send(tea.WindowSizeMsg{Width: 160, Height: 40})
+	d.run(d.m.Init())
+	// Servers is selected in the sidebar; the list shows its rows, but none
+	// of them is highlighted until you move into it.
+	d.expect("▌ Servers", "Servers  4", "db-1", "web-1")
+	d.expectNot("▌ ○ db-1")
+	d.expectNot("› ")
+	d.press("down") // next kind
+	d.expect("Networks  3")
+	d.press("right")
+	d.expect("▌ ● private")
+}
+
+func TestDeletePlanAndBulkDelete(t *testing.T) {
+	d := startSized(t, true, 180, 44)
+	// Router: the plan lists the cleanup steps; confirming runs them.
+	d.press(":")
+	d.typ("rout")
+	d.press("enter", "down") // router1
+	d.press("ctrl+d")
+	d.expect("delete · router router1", "o9s will do this in order:", "disassociate floating IP 203.0.113.11",
+		"remove interface 10.0.0.1 from router router1", "Clean up & delete")
+	d.press("tab", "enter")
+	d.expect("Deleting router router1: done")
+	if _, ok := d.cloud.Get("routers", fc.Router1); ok {
+		t.Fatal("router still exists")
+	}
+
+	// Orphans: mark the unattached ones and delete them together.
+	d.press(":")
+	d.typ("orph")
+	d.press("enter", "/")
+	d.typ("unattached")
+	d.press("enter", "ctrl+a")
+	d.expect("2 marked", "✓")
+	d.press("ctrl+d")
+	d.expect("Delete 2 resources (1 fip, 1 volume)?", "Delete 2")
+	d.press("tab", "enter")
+	d.expect("Deleting 2 resources (1 fip, 1 volume): done")
+	for coll, id := range map[string]string{"floatingips": fc.FIPUnused, "volumes": fc.VolScratch} {
+		if _, ok := d.cloud.Get(coll, id); ok {
+			t.Errorf("%s %s still exists", coll, id)
+		}
+	}
+}
+
+func TestBlockedDeleteShowsBlockers(t *testing.T) {
+	d := startSized(t, true, 180, 44)
+	d.press(":")
+	d.typ("net")
+	d.press("enter") // private
+	d.press("ctrl+d")
+	d.expect("Blocked – handle these first", "server web-1 – has a port here", "Show blockers")
+	d.expectNot("Clean up & delete")
+	d.press("tab", "enter")
+	d.expect("Blockers", "WHY", "has a port here (10.0.0.11)")
+	if calls := d.cloud.Calls(); len(calls) != 0 {
+		t.Fatalf("blocked delete changed something: %v", calls)
+	}
+}
+
+func TestActionMenuAndReadOnly(t *testing.T) {
+	d := startSized(t, true, 180, 44)
+	d.press("a") // db-1 is SHUTOFF
+	d.expect("actions · server db-1", "Start", "Reboot (hard)", "Delete")
+	d.expectNot("Stop ")
+	d.press("s")
+	d.expect("Start server db-1?", "Cancel")
+	d.press("tab", "enter")
+	d.expect("Starting server db-1: done")
+	if got, _ := d.cloud.Get("servers", fc.ServerDB1); got["status"] != "ACTIVE" {
+		t.Errorf("db-1 status %v", got["status"])
+	}
+
+	ro := startWith(t, true, 180, 44, Options{ReadOnly: true})
+	ro.expect("read-only")
+	ro.press("ctrl+d")
+	ro.expect("a dry run, nothing will be changed", "Close")
+	ro.press("enter")
+	ro.press("a", "s")
+	ro.expect("Read-only mode: start is disabled")
+	if calls := ro.cloud.Calls(); len(calls) != 0 {
+		t.Fatalf("read-only mode changed something: %v", calls)
+	}
+}
+
+func TestResetStuckVolumeViaForm(t *testing.T) {
+	d := startSized(t, true, 180, 44)
+	d.press(":")
+	d.typ("vol")
+	d.press("enter", "G") // stuck-detaching is last
+	d.expect("stuck-detaching")
+	d.press("a", "r")
+	d.expect("Reset state… (admin): volume stuck-detaching", "Cinder", "← available →", "detached")
+	d.press("enter", "enter", "enter")
+	d.expect("Resetting state of volume stuck-detaching: done")
+	got, _ := d.cloud.Get("volumes", fc.VolStuck)
+	if got["status"] != "available" || len(got["attachments"].([]any)) != 0 {
+		t.Errorf("after reset: %v %v", got["status"], got["attachments"])
+	}
+}
+
+func TestHealthAndConsole(t *testing.T) {
+	d := startSized(t, true, 180, 44)
+	d.press(":")
+	d.typ("lb")
+	d.press("enter", "down", "down", "s") // web-lb
+	d.expect("Health  ·  lb web-lb", "1 not ACTIVE/ONLINE", "listener", "http-80", "web-2", "10.0.0.12:80", " ERROR ")
+	d.press("esc")
+	d.press(":")
+	d.typ("srv")
+	d.press("enter", "L") // db-1
+	d.expect("Console  ·  server db-1", "Started systemd-journald.service", "db-1 login:")
+}
+
+func TestConsistency(t *testing.T) {
+	d := startSized(t, true, 220, 44)
+	d.press(":")
+	d.typ("consis")
+	d.press("enter")
+	d.expect("Consistency  3", "FINDING", "FIX",
+		"logs-1", "Cinder: attached to web-1 · Nova: web-1 does not have it", "force detach",
+		"scratch", "Nova: attached to web-2 · Cinder: available",
+		"stuck-detaching")
+	// Findings are real resources: the fix is one action away.
+	d.press("/")
+	d.typ("logs")
+	d.press("enter", "a")
+	d.expect("actions · volume logs-1", "Force detach")
+	d.press("F")
+	d.expect("clear Cinder attachments volume logs-1?")
+	d.press("tab", "enter")
+	d.expect("volume logs-1: done")
+	got, _ := d.cloud.Get("volumes", fc.VolStale)
+	if att, _ := got["attachments"].([]any); len(att) != 0 {
+		t.Errorf("still attached in Cinder: %v", att)
+	}
+}

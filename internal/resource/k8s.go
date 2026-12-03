@@ -21,16 +21,58 @@ import (
 	"github.com/Wieneo/o9s/internal/cloud"
 )
 
-// K8s describes which Kubernetes cluster (typically a Gardener shoot) an
-// OpenStack resource belongs to, derived from the conventions of Gardener's
-// machine-controller-manager, the OpenStack cloud controller manager (OCCM)
-// and the Cinder CSI driver.
+// K8s describes which Kubernetes cluster an OpenStack resource belongs to,
+// derived from the conventions of Gardener (machine-controller-manager),
+// kOps, the OpenStack cloud controller manager (OCCM) and the Cinder CSI
+// driver.
 type K8s struct {
-	Cluster   string // e.g. shoot--demo--testing
-	Role      string // node, node disk, service, pvc, infra
+	Cluster   string // e.g. shoot--demo--testing or prod.k8s.local
+	Distro    string // Gardener, kOps or "" (unknown)
+	Role      string // node, control plane, bastion, node disk, etcd, service, pvc, infra
 	Namespace string
 	Name      string
-	Pool      string // worker pool of a node
+	Pool      string // worker pool / instance group of a node
+}
+
+// kOps conventions (k8s.io/kops upup/pkg/fi/cloudup/openstack): servers carry
+// these metadata keys, ports and other Neutron resources a
+// "KubernetesCluster=<name>" tag.
+const (
+	kopsCluster       = "KubernetesCluster"
+	kopsClusterShort  = "k8s"
+	kopsRole          = "KopsRole"
+	kopsInstanceGroup = "KopsInstanceGroup"
+	kopsEtcdPrefix    = "k8s.io/etcd/"
+)
+
+// tagValue returns the value of a "key=value" Neutron tag.
+func tagValue(tags []string, key string) string {
+	for _, t := range tags {
+		if v, ok := strings.CutPrefix(t, key+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func kopsRoleName(role string) string {
+	switch strings.ToLower(role) {
+	case "master", "controlplane", "control-plane":
+		return "control plane"
+	case "bastion":
+		return "bastion"
+	case "apiserver":
+		return "api server"
+	}
+	return "node"
+}
+
+// distro guesses the kind of cluster from its name.
+func distro(cluster string) string {
+	if strings.HasPrefix(cluster, "shoot--") {
+		return "Gardener"
+	}
+	return ""
 }
 
 const clusterMetaPrefix = "kubernetes.io-cluster-"
@@ -58,8 +100,8 @@ func (k K8s) Label() string {
 		out += " svc " + k.Namespace + "/" + k.Name
 	case "pvc":
 		out += " pvc " + k.Namespace + "/" + k.Name
-	case "node":
-		out += " node"
+	case "node", "control plane", "bastion":
+		out += " " + k.Role
 		if k.Pool != "" {
 			out += " (" + k.Pool + ")"
 		}
@@ -128,18 +170,37 @@ func K8sOf(r Resource) (K8s, bool) {
 			if pool == "" {
 				pool = raw.Metadata["worker.garden.sapcloud.io-group"]
 			}
-			return K8s{Cluster: c, Role: "node", Pool: pool}, true
+			return K8s{Cluster: c, Distro: distro(c), Role: "node", Pool: pool}, true
+		}
+		c := raw.Metadata[kopsCluster]
+		if c == "" {
+			c = raw.Metadata[kopsClusterShort] // bastions only carry this one
+		}
+		if c != "" && (raw.Metadata[kopsInstanceGroup] != "" || raw.Metadata[kopsRole] != "") {
+			return K8s{Cluster: c, Distro: "kOps", Role: kopsRoleName(raw.Metadata[kopsRole]), Pool: raw.Metadata[kopsInstanceGroup]}, true
 		}
 	case volumes.Volume:
 		if c := raw.Metadata["cinder.csi.openstack.org/cluster"]; c != "" {
-			return K8s{Cluster: c, Role: "pvc", Namespace: raw.Metadata["csi.storage.k8s.io/pvc/namespace"], Name: raw.Metadata["csi.storage.k8s.io/pvc/name"]}, true
+			return K8s{Cluster: c, Distro: distro(c), Role: "pvc", Namespace: raw.Metadata["csi.storage.k8s.io/pvc/namespace"], Name: raw.Metadata["csi.storage.k8s.io/pvc/name"]}, true
 		}
 		if c := clusterFromMeta(raw.Metadata); c != "" {
-			return K8s{Cluster: c, Role: "node disk"}, true
+			return K8s{Cluster: c, Distro: distro(c), Role: "node disk"}, true
+		}
+		if c := raw.Metadata[kopsCluster]; c != "" {
+			role := "volume"
+			for k := range raw.Metadata {
+				if strings.HasPrefix(k, kopsEtcdPrefix) {
+					role = "etcd"
+				}
+			}
+			return K8s{Cluster: c, Distro: "kOps", Role: role}, true
 		}
 	case portFull:
 		if c := clusterFromTags(raw.Tags); c != "" {
-			return K8s{Cluster: c, Role: "node port"}, true
+			return K8s{Cluster: c, Distro: distro(c), Role: "node port"}, true
+		}
+		if c := tagValue(raw.Tags, kopsCluster); c != "" {
+			return K8s{Cluster: c, Distro: "kOps", Role: "node port", Pool: tagValue(raw.Tags, kopsInstanceGroup)}, true
 		}
 	case loadbalancers.LoadBalancer:
 		if k, ok := parseKubeService(raw.Name); ok {
@@ -154,10 +215,26 @@ func K8sOf(r Resource) (K8s, bool) {
 		return parseKubeService(raw.Name)
 	case floatingips.FloatingIP:
 		return parseServiceDescription(raw.Description)
-	case networkFull, subnets.Subnet, routers.Router, groups.SecGroup:
-		if shootName.MatchString(r.Name) {
-			return K8s{Cluster: r.Name, Role: "infra"}, true
-		}
+	case networkFull:
+		return infraOf(r.Name, raw.Tags)
+	case subnets.Subnet:
+		return infraOf(r.Name, raw.Tags)
+	case routers.Router:
+		return infraOf(r.Name, raw.Tags)
+	case groups.SecGroup:
+		return infraOf(r.Name, raw.Tags)
+	}
+	return K8s{}, false
+}
+
+// infraOf detects cluster infrastructure: Gardener names networks, routers
+// and security groups after the shoot; kOps tags them.
+func infraOf(name string, tags []string) (K8s, bool) {
+	if shootName.MatchString(name) {
+		return K8s{Cluster: name, Distro: "Gardener", Role: "infra"}, true
+	}
+	if c := tagValue(tags, kopsCluster); c != "" {
+		return K8s{Cluster: c, Distro: "kOps", Role: "infra"}, true
 	}
 	return K8s{}, false
 }
@@ -186,6 +263,7 @@ var clusterMembers = []struct {
 
 type clusterInfo struct {
 	Name     string         `json:"name"`
+	Distro   string         `json:"type,omitempty"`
 	Status   string         `json:"status"`
 	Counts   map[string]int `json:"resources"`
 	Nodes    int            `json:"-"`
@@ -220,6 +298,9 @@ func scanClusters(ctx context.Context, s *cloud.Session) (map[string]*clusterInf
 			if c == nil {
 				c = &clusterInfo{Name: k.Cluster, Counts: map[string]int{}}
 				clusters[k.Cluster] = c
+			}
+			if c.Distro == "" {
+				c.Distro = k.Distro
 			}
 			c.Counts[m.edge]++
 			switch {
@@ -259,7 +340,7 @@ func clusterRes(c *clusterInfo) Resource {
 		ID:     c.Name,
 		Name:   c.Name,
 		Status: c.Status,
-		Cells: []string{c.Name, c.Status, n("Nodes"), n("Load balancers"), n("Floating IPs"), n("Volumes"),
+		Cells: []string{c.Name, c.Distro, c.Status, n("Nodes"), n("Load balancers"), n("Floating IPs"), n("Volumes"),
 			yesNo(c.Infra), strings.Join(c.Services, ", ")},
 		Info: info,
 		Raw:  *c,
@@ -271,7 +352,7 @@ func init() {
 		Kind:    KindCluster,
 		Plural:  "clusters",
 		Aliases: []string{"cluster", "k8s", "shoots", "shoot", "gardener"},
-		Columns: []string{"NAME", "STATUS", "NODES", "LBS", "FIPS", "VOLUMES", "NETWORK", "SERVICES"},
+		Columns: []string{"NAME", "TYPE", "STATUS", "NODES", "LBS", "FIPS", "VOLUMES", "NETWORK", "SERVICES"},
 		Scoped:  true,
 		List: func(ctx context.Context, s *cloud.Session) ([]Resource, error) {
 			clusters, _, err := scanClusters(ctx, s)
