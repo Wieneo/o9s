@@ -553,3 +553,79 @@ func TestJumpPathCollapses(t *testing.T) {
 	d.press("left", "left", "down")
 	d.expectNot("depth 2")
 }
+
+// relTo moves the relations cursor to the item labelled name.
+func (d *driver) relTo(name string) {
+	d.t.Helper()
+	b := d.m.stack[0].(*browse)
+	for range 40 {
+		if es := b.relEntries(); b.relCur < len(es) && es[b.relCur].item != nil && label(*es[b.relCur].item) == name {
+			return
+		}
+		d.press("down")
+	}
+	d.t.Fatalf("relation %q not found:\n%s", name, d.screen())
+}
+
+func TestNoCircles(t *testing.T) {
+	d := startSized(t, true, 180, 40)
+	d.press(":")
+	d.typ("rout")
+	d.press("enter", "down", "right") // router1's relations
+	d.relTo("private-subnet")
+	d.press("right")
+	d.expect("depth 2", "router router1 › subnet private-subnet", "router1  ↩ back")
+	// Following the router again goes back to it instead of going round.
+	d.relTo("router1")
+	d.press("right")
+	d.expect("Routers  3", "╭─ router1 ─")
+	d.expectNot("depth")
+	d.expectNot("↩ back")
+
+	// Two steps up the path: router → subnet → network → router.
+	d.relTo("private-subnet")
+	d.press("right")
+	d.relTo("private")
+	d.press("right")
+	d.expect("depth 3", "router router1 › subnet private-subnet › network private")
+	d.relTo("router1")
+	d.press("right")
+	d.expect("╭─ router1 ─")
+	d.expectNot("depth")
+
+	// The tree shows ancestors without expanding them again.
+	d.press("left", "t")
+	d.expect("Relations  ·  router router1", "subnet private-subnet")
+	tr := d.m.top().(*treeScreen)
+	var sub *tnode
+	walk(tr.root, func(n *tnode) {
+		if n.res != nil && n.res.ID == fc.SubPrivate && sub == nil {
+			sub = n
+		}
+	})
+	d.run(tr.expand(d.m, sub))
+	d.expect("router router1  ↩ above")
+	walk(sub, func(n *tnode) {
+		if n.res != nil && n.res.ID == fc.Router1 && (!n.above || expandable(n)) {
+			t.Error("router1 under its own subnet is expandable again")
+		}
+	})
+}
+
+func TestConsoleTail(t *testing.T) {
+	d := startSized(t, true, 160, 30)
+	d.press("L") // db-1
+	d.expect("Console  ·  server db-1", "● live", "heartbeat 1")
+	d.press("r") // what the tail's timer does every few seconds
+	d.expect("● live", "heartbeat 2")
+	// Pause: new output is counted, not scrolled into view.
+	d.press("f")
+	d.expect("⏸ paused", "G or f to follow")
+	d.press("r")
+	d.expect("↓ 1 new line")
+	d.press("r")
+	d.expect("↓ 2 new lines")
+	d.press("G")
+	d.expect("● live", "heartbeat 4")
+	d.expectNot("new line")
+}

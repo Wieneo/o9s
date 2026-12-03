@@ -58,6 +58,11 @@ columns shows the whole path (`depth 3  server web-1 › volume data-1 › snaps
   Resources that are not in their list (an amphora VM lives in the Octavia service project, pool
   members have no list) get a temporary list under *More*. Expensive reverse lookups (pool members
   pointing at a server) show `→ search` and load on request.
+- **No circles** – relations are a graph (a router has subnets, a subnet has routers). The resource
+  you came from stays visible, marked `↩ back`, and `→` on it – or on anything else on your path –
+  goes back there instead of adding depth. Selecting another resource or kind yourself collapses
+  the path. In the full tree (`t`), resources that already appear higher up a branch are shown as
+  `↩ above` and don't expand again.
 
 | Key | |
 |---|---|
@@ -70,7 +75,7 @@ columns shows the whole path (`depth 3  server web-1 › volume data-1 › snaps
 | `a` | actions for the selected (or marked) resources, also on a highlighted relation |
 | `ctrl+d` | delete – shows the plan first |
 | `space` · `ctrl+a` | mark · mark all (bulk actions and deletes; `esc` clears) |
-| `s` · `L` | load balancer health tree · server console log |
+| `s` · `L` · `H` | load balancer health tree · server console (tail) · server history |
 | `t` · `d` · `c` | full relations tree · describe (YAML) · copy ID |
 | `r` · `?` · `q` | refresh · all keys · quit |
 
@@ -84,6 +89,13 @@ columns shows the whole path (`depth 3  server web-1 › volume data-1 › snaps
   servers and amphorae in ERROR, amphorae whose VM is gone, volumes and snapshots stuck in a
   transitional state, attachments to deleted servers, Nova and Cinder disagreeing about an
   attachment, and resources of Kubernetes clusters that no longer exist.
+- **Server history** – `H` lists Nova's instance actions, newest first: who created, rebooted,
+  migrated, resized or deleted a server and when, failed attempts in red; `enter` shows the steps
+  nova-compute ran (with hosts and the exception for admins). Works for deleted servers too – `H` on
+  an amphora's dangling instance answers *who deleted it?*
+- **Console** – `L` tails the server's console output (kernel, systemd, cloud-init, login prompt;
+  the last 2000 lines) every 3 seconds. Scrolling up or `f` pauses and counts new lines; `G` or `f`
+  follows again.
 - **Consistency** (sidebar, *Health*) – where services disagree, each with a suggested fix:
   - Cinder says a volume is attached to a server whose Nova record doesn't have it (→ force detach),
     or to a server that no longer exists (→ reset state);
@@ -96,6 +108,10 @@ columns shows the whole path (`depth 3  server web-1 › volume data-1 › snaps
   Operations in progress are not reported: a resource must be unchanged for a few minutes, and
   volume checks wait while the server has a task running. Findings are the real resources, so the
   fix is one `a` away.
+- **Scans on demand** – *Orphans*, *Consistency* and *Clusters* list many kinds, so they run when
+  you move into them (`r` runs them again), not at startup or on the refresh timer; the sidebar
+  shows `–` until then. Scans reuse lists loaded in the last 30 seconds and share concurrent
+  requests; `r` and every action start fresh.
 - **Actions** – `a` lists what applies to the selection: start/stop/reboot, LB/amphora failover,
   floating IP disassociation, image protection, and for volumes *set* (name, size, type, bootable,
   read-only), *reset state* (suggesting the state from what Nova says), *force detach* and *force

@@ -232,7 +232,7 @@ func (b *browse) keys() []key.Binding {
 	case b.focus == paneRelations:
 		ks = []key.Binding{keys.Move, keys.Follow, keys.Close, keys.Actions, keys.Describe, keys.Tree, keys.Delete}
 		if r, ok := b.relTarget(); ok && r.Kind == resource.KindServer {
-			ks = slices.Insert(ks, 4, keys.History)
+			ks = slices.Insert(ks, 4, keys.History, keys.Logs)
 		}
 	default:
 		ks = []key.Binding{keys.Move, keys.Relations, keys.Actions, keys.Mark, keys.Filter, keys.Describe, keys.Sidebar}
@@ -691,6 +691,8 @@ func (b *browse) relationsKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	switch {
 	case key.Matches(msg, keys.History) && target.Kind == resource.KindServer:
 		return push(newHistory(target)) // also for deleted servers: who deleted it?
+	case key.Matches(msg, keys.Logs) && target.Kind == resource.KindServer && !target.Missing:
+		return push(newConsole(target))
 	case key.Matches(msg, keys.Up):
 		b.relCur = max(0, b.relCur-1)
 	case key.Matches(msg, keys.Down):
@@ -737,6 +739,12 @@ func (b *browse) groupOf(i int) string {
 func (b *browse) jump(m *Model, it resource.Resource) tea.Cmd {
 	if it.Missing {
 		return m.notify(toastWarn, kindLabel(it.Kind)+" "+resource.Short(it.ID)+"… does not exist (dangling reference)")
+	}
+	// A resource already on the path: go back to it instead of going round
+	// in circles (router → subnet → router …).
+	if i := b.onPath(it.Ref()); i >= 0 {
+		b.history = b.history[:i+1]
+		return b.back(m)
 	}
 	if cur, ok := b.selected(); ok {
 		b.history = append(b.history, jumpEntry{tab: b.tab(), group: b.groupOf(b.sel), ref: cur.Ref(), label: label(cur), focus: b.focus})
@@ -801,6 +809,16 @@ func (b *browse) focusOn(m *Model, r resource.Resource) tea.Cmd {
 	}
 	b.focus, b.relCur = paneRelations, 0
 	return b.ensurePreview(m, r)
+}
+
+// onPath is the index of ref in the jump path, or -1.
+func (b *browse) onPath(ref resource.Ref) int {
+	for i := len(b.history) - 1; i >= 0; i-- {
+		if b.history[i].ref == ref {
+			return i
+		}
+	}
+	return -1
 }
 
 // ensureScan starts a lazy list the first time you move into it.
@@ -1608,6 +1626,12 @@ func (b *browse) relLines(m *Model, p *preview, w, room int, focused bool) []lin
 				ic, idot, name = th.bad, "✕", resource.Short(it.ID)+"… not found"
 			}
 			l.add(idot+" ", th.fg(ic))
+			if b.onPath(it.Ref()) >= 0 { // where you came from: → goes back there
+				l.add(name, th.fg(th.muted).Bold(focused && idx == b.relCur))
+				l.add("  ↩ back", th.fg(th.faint))
+				entry(l)
+				continue
+			}
 			l.add(name, th.fg(th.text).Bold(focused && idx == b.relCur))
 			if k := resource.K8sLabel(it); k != "" && w > 50 {
 				l.add("  ⎈ "+k, th.fg(th.k8s))

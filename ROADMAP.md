@@ -13,7 +13,6 @@ Ideas for o9s that are not built yet, roughly by value.
   amphora VMs on disabled hypervisors; "consistent again" detection across refreshes.
 - **Host impact (admin)** – hypervisor → servers → amphorae → load balancers, so maintenance on a
   compute node shows which LBs fail over; network agents → routers → hosts for L3 agents.
-- **Server history** – Nova instance actions (who rebooted/migrated/resized and when).
 - **Remote access** – ssh to a server via its floating IP and open the noVNC console URL.
 - **Action log** – append every executed action to `~/.local/state/o9s/actions.log`.
 

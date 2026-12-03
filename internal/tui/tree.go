@@ -22,6 +22,7 @@ type tnode struct {
 	kids    []*tnode
 	path    map[resource.Ref]bool // resources from the root down to here
 	open    bool
+	above   bool // the resource already appears higher up on this branch
 	loaded  bool
 	loading bool
 	err     error
@@ -78,7 +79,7 @@ func expandable(n *tnode) bool {
 		return true
 	}
 	sp := resource.SpecFor(n.res.Kind)
-	return sp != nil && len(sp.Edges) > 0 && !n.res.Missing
+	return sp != nil && len(sp.Edges) > 0 && !n.res.Missing && !n.above
 }
 
 // expand opens a node, creating relation groups / loading them on demand.
@@ -180,8 +181,9 @@ func (t *treeScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 		g := msg.node
 		g.loading, g.loaded, g.err, g.kids = false, true, msg.err, nil
 		for _, it := range msg.items {
-			if g.path[it.Ref()] {
-				continue // the resource we came from
+			if g.path[it.Ref()] { // shown, so relations look the same everywhere, but not expandable
+				g.kids = append(g.kids, &tnode{res: &it, parent: g, path: g.path, above: true})
+				continue
 			}
 			path := maps.Clone(g.path)
 			path[it.Ref()] = true
@@ -302,6 +304,11 @@ func (t *treeScreen) nodeLine(m *Model, f flatNode, sel bool) line {
 	c, dot := th.status(r.Status)
 	l.add(dot+" ", th.fg(c))
 	l.add(kindLabel(r.Kind)+" ", th.fg(th.kindColor(r.Kind)))
+	if n.above {
+		l.add(label(*r), th.fg(th.muted))
+		l.add("  ↩ above", th.fg(th.faint))
+		return l
+	}
 	l.add(label(*r), th.fg(th.text).Bold(true))
 	if r.Info != "" {
 		l.add("  "+r.Info, th.fg(th.muted))

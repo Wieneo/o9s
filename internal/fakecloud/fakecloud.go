@@ -43,11 +43,12 @@ type Cloud struct {
 	srv  *httptest.Server
 	opts Options
 
-	mu    sync.Mutex
-	data  map[string][]map[string]any
-	calls []Call
-	lists map[string]int // list requests per collection
-	token string         // project ID of the most recent token
+	mu      sync.Mutex
+	data    map[string][]map[string]any
+	calls   []Call
+	lists   map[string]int // list requests per collection
+	console map[string]int // console requests per server
+	token   string         // project ID of the most recent token
 }
 
 // ID derives a stable UUID from a fixture name, e.g. ID("server/web-1").
@@ -690,7 +691,22 @@ func (c *Cloud) serverAction(w http.ResponseWriter, id string, body []byte) {
 	case hasKey(req, "reboot"):
 		c.record(id, "reboot")
 	case hasKey(req, "os-getConsoleOutput"):
-		writeJSON(w, 200, map[string]any{"output": consoleLog(it["name"].(string))})
+		// The console grows by a line per request, so tails have news.
+		if c.console == nil {
+			c.console = map[string]int{}
+		}
+		c.console[id]++
+		out := consoleLog(it["name"].(string))
+		for i := 1; i <= c.console[id]; i++ {
+			out += fmt.Sprintf("\n[%8.4f] cloud-init[812]: heartbeat %d", 60+float64(i)*5, i)
+		}
+		if opts, _ := req["os-getConsoleOutput"].(map[string]any); opts != nil {
+			if n, ok := opts["length"].(float64); ok && n > 0 { // the last n lines, like Nova
+				lines := strings.Split(out, "\n")
+				out = strings.Join(lines[max(0, len(lines)-int(n)):], "\n")
+			}
+		}
+		writeJSON(w, 200, map[string]any{"output": out})
 		return
 	default:
 		writeJSON(w, 400, map[string]any{"badRequest": map[string]any{"message": "unsupported action"}})

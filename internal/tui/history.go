@@ -279,12 +279,6 @@ func (h *historyScreen) view(m *Model, w, height int) []string {
 	return fill(out, height)
 }
 
-// lastLine is the last non-empty line of a traceback: the exception.
-func lastLine(s string) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
-	return strings.TrimSpace(lines[len(lines)-1])
-}
-
 func truncate(s string, n int) string {
 	if len([]rune(s)) <= n {
 		return s
