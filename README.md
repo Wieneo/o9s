@@ -112,10 +112,10 @@ when rows are marked – and `?` lists the rest.
   Operations in progress are not reported: a resource must be unchanged for a few minutes, and
   volume checks wait while the server has a task running. Findings are the real resources, so the
   fix is one `a` away.
-- **Scans on demand** – *Orphans*, *Consistency* and *Clusters* list many kinds, so they run when
-  you move into them (`r` runs them again), not at startup or on the refresh timer; the sidebar
-  shows `–` until then. Scans reuse lists loaded in the last 30 seconds and share concurrent
-  requests; `r` and every action start fresh.
+- **Cheap scans** – *Orphans*, *Consistency* and *Clusters* look at many kinds. They run once at
+  startup, after the sidebar's lists have loaded, and reuse those lists (lists from the last two
+  minutes are reused, concurrent requests shared) – so they add hardly any requests. They are not
+  on the refresh timer: `r` runs one again, and `r` and every action always fetch fresh lists.
 - **Actions** – `a` lists what applies to the selection: start/stop/reboot, LB/amphora failover,
   floating IP disassociation, image protection, and for volumes *set* (name, size, type, bootable,
   read-only), *reset state* (suggesting the state from what Nova says), *force detach* and *force

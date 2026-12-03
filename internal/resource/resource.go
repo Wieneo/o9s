@@ -272,10 +272,11 @@ func ShortError(err error) string {
 // --- helpers ------------------------------------------------------------------
 
 // listTTL is how long scans (orphans, consistency, clusters, find) reuse a
-// list that was loaded moments ago – by the sidebar, the list you look at or
-// another scan – instead of asking the API again. A manual refresh (r) and
-// every action drop these.
-const listTTL = 30 * time.Second
+// list that was loaded recently – by the sidebar, the list you look at or
+// another scan – instead of asking the API again. Long enough to cover the
+// sidebar's startup on big clouds; a manual refresh (r) and every action
+// drop these lists, so they never hide a change you made.
+const listTTL = 2 * time.Minute
 
 func listKey(s *cloud.Session, k Kind) string {
 	return fmt.Sprintf("list:%s:%v", k, s.AllProjects())

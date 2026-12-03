@@ -37,8 +37,9 @@ type tab struct {
 	note      string        // header of the Note column (mixed lists)
 	load      func(context.Context, *cloud.Session) ([]resource.Resource, error)
 	// lazy lists are scans across many kinds (orphans, consistency,
-	// clusters): they run when you move into them, never at startup or on
-	// the auto-refresh timer, to spare the API. about says what they do.
+	// clusters). They run once the sidebar's lists have loaded – reusing
+	// them, so they cost hardly any requests – then only on r, never on the
+	// auto-refresh timer. about says what they do.
 	lazy  bool
 	about string
 
@@ -149,9 +150,11 @@ type browse struct {
 	previews map[resource.Ref]*preview
 	relCur   int
 	proj     projectPicker
-	history  []jumpEntry        // where jumps came from, for esc
-	landed   resource.Ref       // where the last jump landed: selecting anything else collapses the path
-	pending  *resource.Resource // jump target waiting for its list to load
+	history  []jumpEntry  // where jumps came from, for esc
+	landed   resource.Ref // where the last jump landed: selecting anything else collapses the path
+	// scansStarted: the scans were started after the sidebar's lists loaded.
+	scansStarted bool
+	pending      *resource.Resource // jump target waiting for its list to load
 }
 
 var navGroups = []struct {
@@ -455,6 +458,7 @@ func (b *browse) update(m *Model, msg tea.Msg) tea.Cmd {
 			if b.pending != nil && t == b.tab() {
 				cmds = append(cmds, b.resolvePending(m))
 			}
+			cmds = append(cmds, b.startScans(m))
 			if t == b.tab() && b.focus == paneRelations {
 				if r, ok := b.selected(); ok {
 					cmds = append(cmds, b.ensurePreview(m, r))
@@ -895,7 +899,29 @@ func (b *browse) onPath(ref resource.Ref) int {
 	return -1
 }
 
-// ensureScan starts a lazy list the first time you move into it.
+// startScans runs the scans once every other sidebar list has loaded (or
+// failed): they then reuse those lists instead of fetching them again.
+func (b *browse) startScans(m *Model) tea.Cmd {
+	if b.scansStarted {
+		return nil
+	}
+	for _, n := range b.nav {
+		if t := n.tab; t != nil && !t.lazy && !strings.HasPrefix(t.id, "item:") && t.loaded.IsZero() && t.err == nil {
+			return nil // still waiting for this one
+		}
+	}
+	b.scansStarted = true
+	var cmds []tea.Cmd
+	for _, n := range b.nav {
+		if t := n.tab; t != nil && t.lazy && t.loaded.IsZero() && !t.loading {
+			cmds = append(cmds, b.load(m, t))
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+// ensureScan starts a lazy list when you move into it before startScans
+// got to it.
 func (b *browse) ensureScan(m *Model) tea.Cmd {
 	t := b.tab()
 	if !t.lazy || b.focus == paneKinds || !t.loaded.IsZero() || t.loading || t.err != nil {
@@ -1366,11 +1392,11 @@ func (b *browse) table(m *Model, t *tab, w, h int, focused bool) []string {
 	case t.err != nil:
 		return fill([]string{"  " + th.fg(th.bad).Render("✕ "+resource.ShortError(t.err))}, h)
 	case t.loaded.IsZero() && t.lazy && !t.loading:
-		out := []string{"  " + th.fg(th.text).Bold(true).Render(t.title) + th.fg(th.muted).Render(" runs when you open it"), ""}
+		out := []string{"  " + th.fg(th.text).Bold(true).Render(t.title) + th.fg(th.muted).Render(" runs once the lists above have loaded"), ""}
 		for _, l := range strings.Split(lipgloss.NewStyle().Width(max(20, w-4)).Render(t.about), "\n") {
 			out = append(out, "  "+th.fg(th.muted).Render(l))
 		}
-		out = append(out, "", "  "+th.fg(th.accent).Render("→")+th.fg(th.muted).Render(" scan now · r scans again later"))
+		out = append(out, "", "  "+th.fg(th.accent).Render("→")+th.fg(th.muted).Render(" run it now"))
 		return fill(out, h)
 	case t.loaded.IsZero():
 		return fill([]string{"  " + m.spin.View() + th.fg(th.muted).Render(" Loading "+strings.ToLower(t.title)+"…")}, h)

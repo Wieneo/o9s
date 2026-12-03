@@ -488,28 +488,22 @@ func TestServerHistory(t *testing.T) {
 	d.expect("History  ·  server f62353d8…", "2 actions", "delete", "octavia")
 }
 
-func TestScansRunOnDemand(t *testing.T) {
+func TestScansReuseTheSidebarLists(t *testing.T) {
 	d := startSized(t, true, 180, 44)
-	// Startup loads the kinds, not the scans.
-	if n := d.cloud.Lists("security_groups"); n != 1 {
-		t.Errorf("security groups listed %d times at startup, want 1 (orphans must not scan)", n)
-	}
-	d.press("left")
-	for range 30 {
-		if strings.Contains(d.screen(), "▌ Consistency") {
-			break
+	// The scans ran after the sidebar's lists – and reused them: every kind
+	// they look at was listed once.
+	d.expect("Orphans           10 ●", "Consistency        3 ●", "Clusters           2")
+	for _, coll := range []string{"security_groups", "volumes", "loadbalancers", "floatingips", "routers", "amphorae"} {
+		if n := d.cloud.Lists(coll); n != 1 {
+			t.Errorf("%s listed %d times, want 1", coll, n)
 		}
-		d.press("down")
 	}
-	d.expect("▌ Consistency        –", "Orphans            –", "Consistency runs when you open it", "Compares what the services record", "→ scan now")
-	servers, volumes := d.cloud.Lists("servers"), d.cloud.Lists("volumes")
-	d.press("right")
+	// r runs a scan again with fresh lists.
+	d.press(":")
+	d.typ("consis")
+	d.press("enter")
 	d.expect("Consistency  3", "logs-1")
-	// The scan reused the lists the sidebar had just loaded …
-	if d.cloud.Lists("servers") != servers || d.cloud.Lists("volumes") != volumes {
-		t.Errorf("scan listed again: servers %d→%d, volumes %d→%d", servers, d.cloud.Lists("servers"), volumes, d.cloud.Lists("volumes"))
-	}
-	// … and r asks the API again.
+	servers := d.cloud.Lists("servers")
 	d.press("r")
 	d.expect("Consistency  3")
 	if d.cloud.Lists("servers") <= servers {

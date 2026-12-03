@@ -202,7 +202,7 @@ func Orphans(ctx context.Context, s *cloud.Session) ([]Resource, error) {
 	}
 
 	// Amphorae: admin only, so failures stay quiet.
-	if amps, err := amphoraeWhere(ctx, s, amphorae.ListOpts{}); err == nil {
+	if amps, err := listed(ctx, s, KindAmphora); err == nil {
 		var fns []func(context.Context) ([]Resource, error)
 		for _, r := range amps {
 			a := r.Raw.(amphorae.Amphora)
