@@ -407,20 +407,42 @@ func TestActionMenuAndReadOnly(t *testing.T) {
 	}
 }
 
-func TestResetStuckVolumeViaForm(t *testing.T) {
+func TestResetStateQuickPick(t *testing.T) {
 	d := startSized(t, true, 180, 44)
 	d.press(":")
 	d.typ("vol")
 	d.press("enter", "G") // stuck-detaching is last
 	d.expect("stuck-detaching")
 	d.press("a", "r")
-	d.expect("Reset state… (admin): volume stuck-detaching", "Cinder", "← available →", "detached")
-	d.press("enter", "enter", "enter")
+	d.expect("Reset state · volume stuck-detaching", "Cinder: stuck in detaching for", "attached to deleted server",
+		"a  available / detached  suggested – the server is gone", "i  in-use / attached", "e  error", "o  other…")
+	d.press("enter") // the suggestion
 	d.expect("Resetting state of volume stuck-detaching: done")
 	got, _ := d.cloud.Get("volumes", fc.VolStuck)
 	if got["status"] != "available" || len(got["attachments"].([]any)) != 0 {
 		t.Errorf("after reset: %v %v", got["status"], got["attachments"])
 	}
+
+	// One key per answer; o still opens the full form.
+	d.press("g") // data-1
+	d.expect("▌ ● data-1")
+	d.press("a", "r")
+	d.expect("Reset state · volume data-1")
+	d.expectNot("suggested") // in-use and attached: nothing to suggest
+	d.press("o")
+	d.expect("Reset state… (admin): volume data-1", "State")
+	d.press("esc")
+	d.press("a", "r", "e")
+	d.expect("Resetting state of volume data-1: done")
+	if got, _ := d.cloud.Get("volumes", fc.VolData); got["status"] != "error" {
+		t.Errorf("data-1: %v", got["status"])
+	}
+
+	// Snapshots: a stuck delete suggests error, then deleting again.
+	d.press(":")
+	d.typ("snap")
+	d.press("enter", "G", "a", "r") // db-root-before-upgrade, stuck deleting
+	d.expect("Reset state · snapshot db-root-before-upgrade", "Cinder: stuck in deleting", "e  error  suggested – then delete it again", "a  available")
 }
 
 func TestHealthAndConsole(t *testing.T) {

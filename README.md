@@ -118,8 +118,10 @@ when rows are marked – and `?` lists the rest.
   on the refresh timer: `r` runs one again, and `r` and every action always fetch fresh lists.
 - **Actions** – `a` lists what applies to the selection: start/stop/reboot, LB/amphora failover,
   floating IP disassociation, image protection, and for volumes *set* (name, size, type, bootable,
-  read-only), *reset state* (suggesting the state from what Nova says), *force detach* and *force
-  delete*. Parameters are asked for in a form; everything else is confirmed with *Cancel* focused.
+  read-only), *reset state*, *force detach* and *force delete*. *Reset state* is a quick pick: it
+  shows what Cinder records and what o9s found (e.g. the server is gone), then one key per state –
+  the suggested one first, so `a r enter` fixes a stuck volume; `o` opens the full form. Other
+  parameters are asked for in a form; everything else is confirmed with *Cancel* focused.
 - **Dependency-aware deletes** – `ctrl+d` first shows what o9s will do (e.g. disassociate floating
   IPs → remove router interfaces → delete), what blocks it (*Show blockers* lists them) and what is
   affected. Resources of other projects and independent data (snapshots, protected images) are

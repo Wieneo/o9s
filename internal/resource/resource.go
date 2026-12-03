@@ -111,6 +111,24 @@ type Action struct {
 	// the UI then calls RunWith instead of Run.
 	Form    func(ctx context.Context, s *cloud.Session, r Resource) (Form, error)
 	RunWith func(ctx context.Context, s *cloud.Session, r Resource, values map[string]string) error
+	// Choices, if set, offers ready-made parameters on single keys – a quick
+	// pick in front of Form ("other…"). Also runs RunWith.
+	Choices func(ctx context.Context, s *cloud.Session, r Resource) (Choices, error)
+}
+
+// Choices is a quick pick: what o9s found, then a few answers.
+type Choices struct {
+	Context []string // facts shown above the options
+	Options []Choice
+}
+
+// Choice is one ready-made answer.
+type Choice struct {
+	Key       rune
+	Label     string
+	Note      string // why, e.g. "the server is gone"
+	Suggested bool   // o9s recommends it: listed first, enter picks it
+	Values    map[string]string
 }
 
 // Form describes the parameters of an action.

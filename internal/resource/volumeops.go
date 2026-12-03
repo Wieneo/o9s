@@ -1,8 +1,10 @@
 package resource
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,6 +77,99 @@ func suggestVolumeState(v volumes.Volume, live int) (status, attach string) {
 		return v.Status, "unchanged"
 	}
 	return "error", "unchanged"
+}
+
+// goneServers are the servers a volume is attached to (per Cinder) that no
+// longer exist.
+func goneServers(ctx context.Context, s *cloud.Session, v volumes.Volume) []string {
+	var gone []string
+	for _, a := range v.Attachments {
+		if srv, _ := fetch(ctx, s, KindServer, a.ServerID); len(srv) == 1 && srv[0].Missing {
+			gone = append(gone, Short(a.ServerID)+"…")
+		}
+	}
+	return gone
+}
+
+// stateChoice is a reset-state answer; attach "" or "unchanged" keeps the
+// attach status.
+func stateChoice(key rune, status, attach string) Choice {
+	label := status
+	if attach != "" && attach != "unchanged" {
+		label += " / " + attach
+	}
+	return Choice{Key: key, Label: label, Values: map[string]string{"status": status, "attach": cmp.Or(attach, "unchanged")}}
+}
+
+// withSuggestion puts the suggested answer first: an existing option with
+// the same values is moved up, otherwise it gets key s.
+func withSuggestion(opts []Choice, sug Choice) []Choice {
+	sug.Suggested = true
+	for i, o := range opts {
+		if maps.Equal(o.Values, sug.Values) {
+			sug.Key = o.Key
+			return append([]Choice{sug}, slices.Delete(slices.Clone(opts), i, i+1)...)
+		}
+	}
+	sug.Key = 's'
+	return append([]Choice{sug}, opts...)
+}
+
+// volumeStateChoices: what Cinder records and what o9s found, the state to
+// reset to (based on whether the attached servers still exist) and the
+// usual alternatives.
+func volumeStateChoices(ctx context.Context, s *cloud.Session, r Resource) (Choices, error) {
+	v := r.Raw.(volumes.Volume)
+	gone := goneServers(ctx, s, v)
+	live := len(v.Attachments) - len(gone)
+	facts := fmt.Sprintf("Cinder: %s, %d attachment(s)", v.Status, len(v.Attachments))
+	if why, ok := stuck(v.Status, v.UpdatedAt); ok {
+		facts = "Cinder: " + why + fmt.Sprintf(", %d attachment(s)", len(v.Attachments))
+	}
+	ch := Choices{Context: []string{facts}}
+	if len(gone) > 0 {
+		ch.Context = append(ch.Context, "attached to deleted server "+strings.Join(gone, ", "))
+	}
+	ch.Context = append(ch.Context, "Only Cinder's database record changes – nothing happens on the storage backend.")
+	ch.Options = []Choice{
+		stateChoice('a', "available", "detached"),
+		stateChoice('i', "in-use", "attached"),
+		stateChoice('e', "error", "unchanged"),
+	}
+	if status, attach := suggestVolumeState(v, live); status != v.Status || attach != "unchanged" {
+		sug := stateChoice(0, status, attach)
+		switch {
+		case len(gone) > 0 && live == 0:
+			sug.Note = "the server is gone"
+		case live == 0:
+			sug.Note = "no attachment"
+		default:
+			sug.Note = "still attached to a server"
+		}
+		ch.Options = withSuggestion(ch.Options, sug)
+	}
+	return ch, nil
+}
+
+func snapshotStateChoices(_ context.Context, _ *cloud.Session, r Resource) (Choices, error) {
+	sn := r.Raw.(snapshots.Snapshot)
+	facts := "Cinder: " + sn.Status
+	if why, ok := stuck(sn.Status, sn.UpdatedAt); ok {
+		facts = "Cinder: " + why
+	}
+	ch := Choices{
+		Context: []string{facts, "Only Cinder's database record changes – nothing happens on the storage backend."},
+		Options: []Choice{stateChoice('a', "available", ""), stateChoice('e', "error", "")},
+	}
+	if _, ok := stuck(sn.Status, sn.UpdatedAt); ok {
+		sug := stateChoice(0, "error", "")
+		sug.Note = "then delete it again"
+		if sn.Status == "creating" {
+			sug.Note = "the snapshot never finished"
+		}
+		ch.Options = withSuggestion(ch.Options, sug)
+	}
+	return ch, nil
 }
 
 func withFirst(options []string, first string) []string {
@@ -177,14 +272,10 @@ func volumeOps() []Action {
 		},
 		{
 			ID: "reset-state", Key: 'r', Name: "Reset state… (admin)", Verb: "Resetting state of",
+			Choices: volumeStateChoices,
 			Form: func(ctx context.Context, s *cloud.Session, r Resource) (Form, error) {
 				v := r.Raw.(volumes.Volume)
-				var gone []string
-				for _, a := range v.Attachments {
-					if srv, _ := fetch(ctx, s, KindServer, a.ServerID); len(srv) == 1 && srv[0].Missing {
-						gone = append(gone, Short(a.ServerID))
-					}
-				}
+				gone := goneServers(ctx, s, v)
 				status, attach := suggestVolumeState(v, len(v.Attachments)-len(gone))
 				intro := fmt.Sprintf("Only changes Cinder's database record (like `openstack volume set --state`); nothing happens on the storage backend. Currently: %s, %d attachment(s).", v.Status, len(v.Attachments))
 				if why, ok := stuck(v.Status, v.UpdatedAt); ok {
@@ -240,6 +331,7 @@ func snapshotOps() []Action {
 	return []Action{
 		{
 			ID: "reset-state", Key: 'r', Name: "Reset state… (admin)", Verb: "Resetting state of",
+			Choices: snapshotStateChoices,
 			Form: func(_ context.Context, _ *cloud.Session, r Resource) (Form, error) {
 				sn := r.Raw.(snapshots.Snapshot)
 				status := sn.Status

@@ -161,6 +161,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(m.stack) > 1 {
 			m.stack = m.stack[:len(m.stack)-1]
 		}
+	case choicesReadyMsg:
+		if msg.err != nil {
+			return m, m.notify(toastErr, msg.act.Name+": "+resource.ShortError(msg.err))
+		}
+		return m, m.choiceMenu(msg.rs, msg.act, msg.choices)
 	case formReadyMsg:
 		if msg.err != nil {
 			return m, m.notify(toastErr, msg.act.Name+": "+resource.ShortError(msg.err))

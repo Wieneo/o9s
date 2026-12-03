@@ -2,6 +2,7 @@ package resource_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -435,5 +436,46 @@ func TestVolumeSetAndForceActions(t *testing.T) {
 	}
 	if _, ok := f.Get("volumes", fc.VolData); ok {
 		t.Error("force delete left the volume")
+	}
+}
+
+func TestResetStateChoices(t *testing.T) {
+	f, s := setup(t, true)
+	ctx := context.Background()
+	choices := func(id string) resource.Choices {
+		t.Helper()
+		act, ok := resource.SpecFor(resource.KindVolume).Action("reset-state", get(t, s, resource.KindVolume, id))
+		if !ok || act.Choices == nil {
+			t.Fatal("no quick pick for reset state")
+		}
+		ch, err := act.Choices(ctx, s, get(t, s, resource.KindVolume, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ch
+	}
+	first := func(ch resource.Choices) string {
+		c := ch.Options[0]
+		return fmt.Sprintf("%c %s %v %s", c.Key, c.Label, c.Suggested, c.Note)
+	}
+	// Stuck detaching from a deleted server: available/detached.
+	if got := first(choices(fc.VolStuck)); got != "a available / detached true the server is gone" {
+		t.Errorf("stuck-detaching: %q", got)
+	}
+	// Stuck reserved while the server still has it: in-use/attached, moved up.
+	f.Set("volumes", fc.VolData, map[string]any{"status": "reserved"})
+	ch := choices(fc.VolData)
+	if got := first(ch); got != "i in-use / attached true still attached to a server" {
+		t.Errorf("reserved: %q", got)
+	}
+	if len(ch.Options) != 3 {
+		t.Errorf("the suggestion should replace its twin, got %d options", len(ch.Options))
+	}
+	// Nothing wrong: no suggestion.
+	f.Set("volumes", fc.VolData, map[string]any{"status": "in-use"})
+	for _, c := range choices(fc.VolData).Options {
+		if c.Suggested {
+			t.Errorf("suggestion for a healthy volume: %+v", c)
+		}
 	}
 }

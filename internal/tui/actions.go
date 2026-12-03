@@ -85,6 +85,7 @@ func commonActions(rs []resource.Resource) []resource.Action {
 
 type menuItem struct {
 	label  string
+	note   string // muted, after the label
 	key    rune
 	danger bool
 	run    func() tea.Cmd
@@ -92,6 +93,7 @@ type menuItem struct {
 
 type menuModal struct {
 	title string
+	intro []line // context above the items
 	items []menuItem
 	idx   int
 }
@@ -130,7 +132,10 @@ func (d *menuModal) update(m *Model, msg tea.Msg) tea.Cmd {
 
 func (d *menuModal) view(m *Model, w, h int) []string {
 	th := m.th
-	var body []line
+	body := slices.Clone(d.intro)
+	if len(body) > 0 {
+		body = append(body, nil)
+	}
 	for i, it := range d.items {
 		var l line
 		lead, st := seg{"  ", lipgloss.NewStyle()}, th.fg(th.text)
@@ -143,11 +148,17 @@ func (d *menuModal) view(m *Model, w, h int) []string {
 		l.addSeg(lead)
 		l.add(string(it.key)+"  ", th.fg(th.accent))
 		l.add(it.label, st)
+		if it.note != "" {
+			l.add("  "+it.note, th.fg(th.muted))
+		}
 		body = append(body, l)
 	}
 	width := ansi.StringWidth(d.title) + 8
 	for _, it := range d.items {
-		width = max(width, ansi.StringWidth(it.label)+12)
+		width = max(width, ansi.StringWidth(it.label)+ansi.StringWidth(it.note)+14)
+	}
+	for _, l := range d.intro {
+		width = max(width, lineWidth(l)+6)
 	}
 	return th.box(d.title, body, min(width, w), len(body)+2, true)
 }
@@ -389,6 +400,14 @@ func (m *Model) runAction(rs []resource.Resource, act resource.Action) tea.Cmd {
 		return m.deleteFlow(rs)
 	case m.opts.ReadOnly:
 		return m.notify(toastWarn, "Read-only mode: "+strings.ToLower(act.Name)+" is disabled")
+	case act.Choices != nil:
+		sess := m.sess
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			ch, err := act.Choices(ctx, sess, rs[0])
+			return choicesReadyMsg{rs, act, ch, err}
+		}
 	case act.Form != nil:
 		sess := m.sess
 		return func() tea.Msg {
@@ -410,6 +429,58 @@ func (m *Model) runAction(rs []resource.Resource, act resource.Action) tea.Cmd {
 			return a.Run(ctx, m.sess, r)
 		})
 	})
+}
+
+type choicesReadyMsg struct {
+	rs      []resource.Resource
+	act     resource.Action
+	choices resource.Choices
+	err     error
+}
+
+// choiceMenu is the quick pick for an action with ready-made answers: what
+// o9s found, then one key per answer – the suggested one first, so enter
+// takes it. o opens the full form.
+func (m *Model) choiceMenu(rs []resource.Resource, act resource.Action, ch resource.Choices) tea.Cmd {
+	th := m.th
+	var intro []line
+	if len(rs) == 1 {
+		for i, c := range ch.Context {
+			st := th.fg(th.text)
+			if i == len(ch.Context)-1 && len(ch.Context) > 1 {
+				st = th.fg(th.muted)
+			}
+			intro = append(intro, line{{c, st}})
+		}
+	}
+	var items []menuItem
+	for _, c := range ch.Options {
+		if c.Suggested && len(rs) > 1 {
+			continue // the suggestion is for the first resource only
+		}
+		note := c.Note
+		if c.Suggested {
+			note = "suggested – " + note
+		}
+		items = append(items, menuItem{label: c.Label, note: note, key: c.Key, run: func() tea.Cmd {
+			return m.execute(rs, act.Verb, func(ctx context.Context, r resource.Resource) error {
+				return act.RunWith(ctx, m.sess, r, c.Values)
+			})
+		}})
+	}
+	if act.Form != nil {
+		items = append(items, menuItem{label: "other…", key: 'o', run: func() tea.Cmd {
+			sess := m.sess
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				f, err := act.Form(ctx, sess, rs[0])
+				return formReadyMsg{rs, act, f, err}
+			}
+		}})
+	}
+	title := strings.TrimSuffix(strings.TrimSuffix(act.Name, " (admin)"), "…") + " · " + describeTargets(rs)
+	return m.open(&menuModal{title: title, intro: intro, items: items})
 }
 
 type formReadyMsg struct {
