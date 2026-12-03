@@ -23,6 +23,13 @@ Ideas for o9s that are not built yet, roughly by value.
 - Create/edit forms (e.g. attach floating IP, add pool member)
 
 ## Usability
+- Confirm harmless actions with `enter` (OK focused) and `y`/`n` in every dialog; keep *Cancel*
+  focused for dangerous ones.
+- Volume *set* as a quick pick of what to change (name, size, type, bootable, read-only), then one
+  field – not a seven-field form.
+- Search in describe (`/`, `n`/`N`).
+- Sort lists by column (status, age, size).
+- `c` as a quick pick: copy ID, name or IP.
 - Config file for colours, key bindings and the sidebar's kinds
 - Large clouds: caching and paging for all-projects listings (image list is capped at 1000)
 
