@@ -218,7 +218,7 @@ func findText(ctx context.Context, s *cloud.Session, q string) ([]Resource, erro
 	var fns []func(context.Context) ([]Resource, error)
 	for _, k := range kinds {
 		fns = append(fns, func(ctx context.Context) ([]Resource, error) {
-			all, err := quiet(SpecFor(k).List(ctx, s))
+			all, err := quiet(listed(ctx, s, k))
 			var out []Resource
 			for _, r := range all {
 				hay := strings.ToLower(strings.Join(append(slices.Clone(r.Cells), r.Name, K8sLabel(r)), " "))

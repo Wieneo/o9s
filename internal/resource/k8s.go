@@ -276,7 +276,7 @@ func scanClusters(ctx context.Context, s *cloud.Session) (map[string]*clusterInf
 	fns := make([]func(context.Context) ([]Resource, error), len(clusterMembers))
 	for i, m := range clusterMembers {
 		fns[i] = func(ctx context.Context) ([]Resource, error) {
-			res, err := SpecFor(m.kind).List(ctx, s)
+			res, err := listed(ctx, s, m.kind)
 			if IsForbidden(err) {
 				err = nil
 			}
@@ -375,7 +375,7 @@ func init() {
 	}
 	for _, m := range clusterMembers {
 		sp.Edges = append(sp.Edges, Edge{Name: m.edge, Resolve: func(ctx context.Context, s *cloud.Session, r Resource) ([]Resource, error) {
-			all, err := SpecFor(m.kind).List(ctx, s)
+			all, err := listed(ctx, s, m.kind)
 			return slices.DeleteFunc(all, func(x Resource) bool {
 				k, ok := K8sOf(x)
 				return !ok || k.Cluster != r.ID

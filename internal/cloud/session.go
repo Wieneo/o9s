@@ -90,6 +90,29 @@ func (s *Session) Memo(ctx context.Context, key string, ttl time.Duration, fn fu
 	return v, err
 }
 
+// Remember stores v under key as if Memo had just computed it, so a later
+// Memo call within its ttl reuses it.
+func (s *Session) Remember(key string, v any) {
+	s.memoMu.Lock()
+	defer s.memoMu.Unlock()
+	if s.memo == nil {
+		s.memo = map[string]memoEntry{}
+	}
+	s.memo[key] = memoEntry{time.Now(), v}
+}
+
+// Recent returns what Memo or Remember stored under key within ttl,
+// without computing anything.
+func (s *Session) Recent(key string, ttl time.Duration) (any, bool) {
+	s.memoMu.Lock()
+	defer s.memoMu.Unlock()
+	e, ok := s.memo[key]
+	if !ok || time.Since(e.at) >= ttl {
+		return nil, false
+	}
+	return e.val, true
+}
+
 // Forget drops all memoized lookups, e.g. on manual refresh.
 func (s *Session) Forget() {
 	s.memoMu.Lock()

@@ -76,3 +76,28 @@ func TestLiveChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveHistory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	s, err := cloud.Connect(ctx, cloud.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := resource.SpecFor(resource.KindServer).List(ctx, s)
+	if err != nil || len(srv) == 0 {
+		t.Skipf("no servers: %v", err)
+	}
+	h, err := resource.ServerHistory(ctx, s, srv[0])
+	t.Logf("history: %d actions, err=%v", len(h), err)
+	for i, e := range h {
+		if i == 5 {
+			break
+		}
+		t.Logf("    %s %-16s user=%v project=%v failed=%v", e.Start.Format(time.DateTime), e.Action, e.User != "", e.Project != "", e.Failed)
+	}
+	if len(h) > 0 {
+		evs, err := resource.ServerHistoryEvents(ctx, s, srv[0].ID, h[0].RequestID)
+		t.Logf("events of newest: %d, err=%v", len(evs), err)
+	}
+}

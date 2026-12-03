@@ -362,6 +362,7 @@ var keys = struct {
 	Toggle, Expand, Collapse, Reroot, ClearInput key.Binding
 	Select, Copy, Project                        key.Binding
 	Actions, Delete, Mark, MarkAll, Health, Logs key.Binding
+	History                                      key.Binding
 }{
 	Actions:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "actions")),
 	Delete:     key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "delete")),
@@ -369,6 +370,7 @@ var keys = struct {
 	MarkAll:    key.NewBinding(key.WithKeys("ctrl+a"), key.WithHelp("ctrl+a", "mark all")),
 	Health:     key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "LB health")),
 	Logs:       key.NewBinding(key.WithKeys("L"), key.WithHelp("L", "console log")),
+	History:    key.NewBinding(key.WithKeys("H"), key.WithHelp("H", "history")),
 	Project:    key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "project")),
 	Move:       key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑↓", "move")), // help only
 	Up:         key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),

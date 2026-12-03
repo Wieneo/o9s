@@ -738,6 +738,13 @@ func subnetCIDRs(ctx context.Context, s *cloud.Session) (map[string]string, erro
 }
 
 func serverNames(ctx context.Context, s *cloud.Session) (map[string]string, error) {
+	if v, ok := s.Recent(listKey(s, KindServer), listTTL); ok { // servers were just listed
+		names := map[string]string{}
+		for _, r := range v.([]Resource) {
+			names[r.ID] = r.Name
+		}
+		return names, nil
+	}
 	key := fmt.Sprintf("server-names-%v", s.AllProjects())
 	return memo(ctx, s, key, 30*time.Second, func(ctx context.Context) (map[string]string, error) {
 		c, err := s.Compute(ctx)

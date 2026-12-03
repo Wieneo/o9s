@@ -43,14 +43,14 @@ const (
 func Inconsistencies(ctx context.Context, s *cloud.Session) ([]Resource, error) {
 	var sn snapshot
 	g, gctx := errgroup.WithContext(ctx)
-	g.Go(func() (err error) { sn.vols, err = SpecFor(KindVolume).List(gctx, s); return err })
-	g.Go(func() (err error) { sn.servers, err = SpecFor(KindServer).List(gctx, s); return err })
+	g.Go(func() (err error) { sn.vols, err = listed(gctx, s, KindVolume); return err })
+	g.Go(func() (err error) { sn.servers, err = listed(gctx, s, KindServer); return err })
 	g.Go(func() error {
-		lbs, err := quiet(SpecFor(KindLoadBalancer).List(gctx, s))
+		lbs, err := quiet(listed(gctx, s, KindLoadBalancer))
 		if err != nil || !s.IsAdmin() {
 			return nil
 		}
-		amps, err := SpecFor(KindAmphora).List(gctx, s)
+		amps, err := listed(gctx, s, KindAmphora)
 		if err == nil {
 			sn.lbs, sn.amphorae, sn.amphoraeKnown = lbs, amps, true
 		}

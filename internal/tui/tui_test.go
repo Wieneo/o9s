@@ -336,19 +336,6 @@ func TestStartsInTheSidebar(t *testing.T) {
 
 func TestDeletePlanAndBulkDelete(t *testing.T) {
 	d := startSized(t, true, 180, 44)
-	// Router: the plan lists the cleanup steps; confirming runs them.
-	d.press(":")
-	d.typ("rout")
-	d.press("enter", "down") // router1
-	d.press("ctrl+d")
-	d.expect("delete · router router1", "o9s will do this in order:", "disassociate floating IP 203.0.113.11",
-		"remove interface 10.0.0.1 from router router1", "Clean up & delete")
-	d.press("tab", "enter")
-	d.expect("Deleting router router1: done")
-	if _, ok := d.cloud.Get("routers", fc.Router1); ok {
-		t.Fatal("router still exists")
-	}
-
 	// Orphans: mark the unattached ones and delete them together.
 	d.press(":")
 	d.typ("orph")
@@ -364,6 +351,19 @@ func TestDeletePlanAndBulkDelete(t *testing.T) {
 		if _, ok := d.cloud.Get(coll, id); ok {
 			t.Errorf("%s %s still exists", coll, id)
 		}
+	}
+
+	// Router: the plan lists the cleanup steps; confirming runs them.
+	d.press(":")
+	d.typ("rout")
+	d.press("enter", "down") // router1
+	d.press("ctrl+d")
+	d.expect("delete · router router1", "o9s will do this in order:", "disassociate floating IP 203.0.113.11",
+		"remove interface 10.0.0.1 from router router1", "Clean up & delete")
+	d.press("tab", "enter")
+	d.expect("Deleting router router1: done")
+	if _, ok := d.cloud.Get("routers", fc.Router1); ok {
+		t.Fatal("router still exists")
 	}
 }
 
@@ -458,4 +458,98 @@ func TestConsistency(t *testing.T) {
 	if att, _ := got["attachments"].([]any); len(att) != 0 {
 		t.Errorf("still attached in Cinder: %v", att)
 	}
+}
+
+func TestServerHistory(t *testing.T) {
+	d := startSized(t, true, 180, 44)
+	d.press("G", "up") // web-1 (web-2 is last)
+	d.expect("▌ ● web-1")
+	d.press("H")
+	d.expect("History  ·  server web-1", "4 actions · 1 failed", "reboot", "oncall", "live-migration", "admin (service)", "create", "demo")
+	d.press("down", "down", "enter") // the failed migration
+	d.expect("compute_live_migration", "compute-03", "Error", "MigrationError: Migration error: memory copy did not converge")
+	d.press("esc")
+
+	// Actions show up in the history: start db-1, then look.
+	d.press("g", "a", "s", "tab", "enter")
+	d.expect("Starting server db-1: done")
+	d.press("H")
+	d.expect("History  ·  server db-1", "1 actions", "start", "demo")
+	d.press("esc")
+
+	// A deleted server's history, reached through a dangling reference.
+	d.press(":")
+	d.typ("amph")
+	d.press("enter", "/")
+	d.typ("STANDALONE") // its VM is gone
+	d.press("enter", "right")
+	d.expect("Instance  1", "not found")
+	d.press("H")
+	d.expect("History  ·  server f62353d8…", "2 actions", "delete", "octavia")
+}
+
+func TestScansRunOnDemand(t *testing.T) {
+	d := startSized(t, true, 180, 44)
+	// Startup loads the kinds, not the scans.
+	if n := d.cloud.Lists("security_groups"); n != 1 {
+		t.Errorf("security groups listed %d times at startup, want 1 (orphans must not scan)", n)
+	}
+	d.press("left")
+	for range 30 {
+		if strings.Contains(d.screen(), "▌ Consistency") {
+			break
+		}
+		d.press("down")
+	}
+	d.expect("▌ Consistency        –", "Orphans            –", "Consistency runs when you open it", "Compares what the services record", "→ scan now")
+	servers, volumes := d.cloud.Lists("servers"), d.cloud.Lists("volumes")
+	d.press("right")
+	d.expect("Consistency  3", "logs-1")
+	// The scan reused the lists the sidebar had just loaded …
+	if d.cloud.Lists("servers") != servers || d.cloud.Lists("volumes") != volumes {
+		t.Errorf("scan listed again: servers %d→%d, volumes %d→%d", servers, d.cloud.Lists("servers"), volumes, d.cloud.Lists("volumes"))
+	}
+	// … and r asks the API again.
+	d.press("r")
+	d.expect("Consistency  3")
+	if d.cloud.Lists("servers") <= servers {
+		t.Errorf("refresh did not list servers again: %d → %d", servers, d.cloud.Lists("servers"))
+	}
+	// Scans are not on the auto-refresh timer. (The tick's command is not
+	// run: it would re-arm the timer forever.)
+	b := d.m.stack[0].(*browse)
+	_ = b.update(d.m, refreshTick{})
+	if b.tab().loading {
+		t.Error("the auto-refresh re-ran the scan")
+	}
+}
+
+func TestJumpPathCollapses(t *testing.T) {
+	d := startSized(t, true, 180, 40)
+	jump := func() {
+		d.press("g", "down", "down", "right") // web-1's relations
+		d.press("down", "down", "down", "down", "down")
+		d.expect("▌ ● data-1")
+		d.press("right")
+		d.expect("depth 2", "server web-1 › volume data-1")
+	}
+	jump()
+	// ← and → on the same resource keep the path.
+	d.press("left")
+	d.expect("depth 2")
+	d.press("right")
+	d.expect("depth 2")
+	// Selecting another volume collapses it.
+	d.press("left", "down")
+	d.expectNot("depth 2")
+	d.press("esc") // nothing to go back to
+	d.expect("Volumes  7")
+
+	// So does picking another kind in the sidebar.
+	d.press(":")
+	d.typ("srv")
+	d.press("enter")
+	jump()
+	d.press("left", "left", "down")
+	d.expectNot("depth 2")
 }

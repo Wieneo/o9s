@@ -49,7 +49,7 @@ func Orphans(ctx context.Context, s *cloud.Session) ([]Resource, error) {
 		order = append(order, r.Ref())
 	}
 	list := func(k Kind) func(context.Context) ([]Resource, error) {
-		return func(ctx context.Context) ([]Resource, error) { return quiet(SpecFor(k).List(ctx, s)) }
+		return func(ctx context.Context) ([]Resource, error) { return quiet(listed(ctx, s, k)) }
 	}
 
 	var (
@@ -126,7 +126,7 @@ func Orphans(ctx context.Context, s *cloud.Session) ([]Resource, error) {
 			}
 		}
 	}
-	if snaps, err := quiet(SpecFor(KindSnapshot).List(ctx, s)); err == nil {
+	if snaps, err := quiet(listed(ctx, s, KindSnapshot)); err == nil {
 		for _, r := range snaps {
 			sn := r.Raw.(snapshots.Snapshot)
 			if why, ok := stuck(sn.Status, sn.UpdatedAt); ok {
@@ -233,7 +233,7 @@ func Orphans(ctx context.Context, s *cloud.Session) ([]Resource, error) {
 			}
 		}
 	}
-	if nets, err := quiet(SpecFor(KindNetwork).List(ctx, s)); err == nil {
+	if nets, err := quiet(listed(ctx, s, KindNetwork)); err == nil {
 		for _, r := range nets {
 			if k, ok := K8sOf(r); ok {
 				alive[k.Cluster] = true

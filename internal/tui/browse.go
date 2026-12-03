@@ -36,6 +36,11 @@ type tab struct {
 	kind      resource.Kind // "" for mixed lists
 	note      string        // header of the Note column (mixed lists)
 	load      func(context.Context, *cloud.Session) ([]resource.Resource, error)
+	// lazy lists are scans across many kinds (orphans, consistency,
+	// clusters): they run when you move into them, never at startup or on
+	// the auto-refresh timer, to spare the API. about says what they do.
+	lazy  bool
+	about string
 
 	rows    []resource.Resource
 	err     error
@@ -52,7 +57,13 @@ func kindTab(sp *resource.Spec) *tab {
 	if title == "" {
 		title = sp.Plural
 	}
-	return &tab{id: sp.Plural, title: title, kind: sp.Kind, load: sp.List}
+	t := &tab{id: sp.Plural, title: title, kind: sp.Kind, load: sp.List}
+	if sp.Kind == resource.KindCluster {
+		t.lazy = true
+		t.about = "Finds Kubernetes clusters (Gardener, kOps) in the metadata and tags of servers, volumes, ports, " +
+			"networks, load balancers and floating IPs."
+	}
+	return t
 }
 
 // navItem is a sidebar entry: a group header or a list.
@@ -139,6 +150,7 @@ type browse struct {
 	relCur   int
 	proj     projectPicker
 	history  []jumpEntry        // where jumps came from, for esc
+	landed   resource.Ref       // where the last jump landed: selecting anything else collapses the path
 	pending  *resource.Resource // jump target waiting for its list to load
 }
 
@@ -165,8 +177,12 @@ func newBrowse(m *Model) *browse {
 		}
 	}
 	b.nav = append(b.nav, navItem{group: "Health"},
-		navItem{tab: &tab{id: "orphans", title: "Orphans", note: "REASON", load: resource.Orphans}},
-		navItem{tab: &tab{id: "consistency", title: "Consistency", note: "FINDING", load: resource.Inconsistencies}})
+		navItem{tab: &tab{id: "orphans", title: "Orphans", note: "REASON", load: resource.Orphans, lazy: true,
+			about: "Looks for leftovers: unattached floating IPs and volumes, ports without devices, unused security " +
+				"groups, idle routers, broken load balancers, stuck volumes and remains of deleted Kubernetes clusters."}},
+		navItem{tab: &tab{id: "consistency", title: "Consistency", note: "FINDING", load: resource.Inconsistencies, lazy: true,
+			about: "Compares what the services record: Cinder vs Nova volume attachments, stuck volume states, server " +
+				"tasks and power states, and (admin) load balancers vs their amphorae."}})
 	b.sel = 1 // Servers
 	b.filter = newInput(m, "/ ", "filter…")
 	b.proj.input = newInput(m, "› ", "project name or ID…")
@@ -215,6 +231,9 @@ func (b *browse) keys() []key.Binding {
 		ks = []key.Binding{keys.Move, keys.Deeper, keys.GoTo}
 	case b.focus == paneRelations:
 		ks = []key.Binding{keys.Move, keys.Follow, keys.Close, keys.Actions, keys.Describe, keys.Tree, keys.Delete}
+		if r, ok := b.relTarget(); ok && r.Kind == resource.KindServer {
+			ks = slices.Insert(ks, 4, keys.History)
+		}
 	default:
 		ks = []key.Binding{keys.Move, keys.Relations, keys.Actions, keys.Mark, keys.Filter, keys.Describe, keys.Sidebar}
 		if r, ok := b.selected(); ok {
@@ -222,7 +241,7 @@ func (b *browse) keys() []key.Binding {
 			case resource.KindLoadBalancer:
 				ks = append(ks, keys.Health)
 			case resource.KindServer:
-				ks = append(ks, keys.Logs)
+				ks = append(ks, keys.History, keys.Logs)
 			}
 		}
 		ks = append(ks, keys.Delete, keys.MarkAll, keys.Tree)
@@ -237,7 +256,7 @@ func (b *browse) init(m *Model) tea.Cmd {
 	// Load every list up front so the sidebar can show counts and health.
 	var cmds []tea.Cmd
 	for _, n := range b.nav {
-		if n.tab != nil {
+		if n.tab != nil && !n.tab.lazy {
 			cmds = append(cmds, b.load(m, n.tab))
 		}
 	}
@@ -443,7 +462,7 @@ func (b *browse) update(m *Model, msg tea.Msg) tea.Cmd {
 		}
 	case refreshTick:
 		cmds := []tea.Cmd{tea.Tick(m.opts.Refresh, func(time.Time) tea.Msg { return refreshTick{} })}
-		if t := b.tab(); !t.loading && t.kind != "" {
+		if t := b.tab(); !t.loading && t.kind != "" && !t.lazy {
 			cmds = append(cmds, b.load(m, t))
 		}
 		return tea.Batch(cmds...)
@@ -458,7 +477,9 @@ func (b *browse) update(m *Model, msg tea.Msg) tea.Cmd {
 			return strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name))
 		})
 	case tea.KeyPressMsg:
-		return b.key(m, msg)
+		cmd := b.key(m, msg)
+		b.collapse()
+		return tea.Batch(cmd, b.ensureScan(m))
 	}
 	return nil
 }
@@ -511,7 +532,7 @@ func (b *browse) selectNav(m *Model, i int) tea.Cmd {
 	}
 	b.sel = i
 	b.filter.SetValue("")
-	if t := b.tab(); t.loaded.IsZero() && !t.loading {
+	if t := b.tab(); t.loaded.IsZero() && !t.loading && !t.lazy { // scans wait for → (ensureScan)
 		return b.load(m, t)
 	}
 	return nil
@@ -617,6 +638,10 @@ func (b *browse) listKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		if r, ok := b.selected(); ok && r.Kind == resource.KindServer {
 			return push(newConsole(r))
 		}
+	case key.Matches(msg, keys.History):
+		if r, ok := b.selected(); ok && r.Kind == resource.KindServer {
+			return push(newHistory(r))
+		}
 	case key.Matches(msg, keys.Sidebar):
 		b.focus = paneKinds
 	case key.Matches(msg, keys.Filter):
@@ -642,6 +667,16 @@ func (b *browse) listKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+// relTarget is the highlighted related resource, or the subject itself
+// while a heading is highlighted.
+func (b *browse) relTarget() (resource.Resource, bool) {
+	entries := b.relEntries()
+	if b.relCur < len(entries) && entries[b.relCur].item != nil {
+		return *entries[b.relCur].item, true
+	}
+	return b.subject()
+}
+
 func (b *browse) relationsKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	entries := b.relEntries()
 	var cur *relEntry
@@ -654,6 +689,8 @@ func (b *browse) relationsKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		target = *cur.item
 	}
 	switch {
+	case key.Matches(msg, keys.History) && target.Kind == resource.KindServer:
+		return push(newHistory(target)) // also for deleted servers: who deleted it?
 	case key.Matches(msg, keys.Up):
 		b.relCur = max(0, b.relCur-1)
 	case key.Matches(msg, keys.Down):
@@ -735,6 +772,7 @@ func (b *browse) resolvePending(m *Model) tea.Cmd {
 	}
 	it := *b.pending
 	b.pending = nil
+	b.landed = it.Ref()
 	if i := slices.IndexFunc(t.rows, func(r resource.Resource) bool { return r.Ref() == it.Ref() }); i >= 0 {
 		t.cursor = i
 		return b.focusOn(m, t.rows[i])
@@ -751,6 +789,7 @@ func (b *browse) openItem(m *Model, it resource.Resource) tea.Cmd {
 			return []resource.Resource{r}, err
 		}}
 	cmd := b.openTemp(m, "More", t)
+	b.landed = it.Ref()
 	return tea.Batch(cmd, b.focusOn(m, it))
 }
 
@@ -762,6 +801,27 @@ func (b *browse) focusOn(m *Model, r resource.Resource) tea.Cmd {
 	}
 	b.focus, b.relCur = paneRelations, 0
 	return b.ensurePreview(m, r)
+}
+
+// ensureScan starts a lazy list the first time you move into it.
+func (b *browse) ensureScan(m *Model) tea.Cmd {
+	t := b.tab()
+	if !t.lazy || b.focus == paneKinds || !t.loaded.IsZero() || t.loading || t.err != nil {
+		return nil
+	}
+	return b.load(m, t)
+}
+
+// collapse forgets the jump path once you select something else yourself –
+// another row, another kind: the path only explains how you got to the
+// selected resource. ← and → on the same resource keep it.
+func (b *browse) collapse() {
+	if len(b.history) == 0 || b.pending != nil {
+		return
+	}
+	if r, ok := b.selected(); !ok || r.Ref() != b.landed {
+		b.history = nil
+	}
 }
 
 // back returns to where the last jump came from.
@@ -783,6 +843,7 @@ func (b *browse) back(m *Model) tea.Cmd {
 	if j := slices.IndexFunc(t.rows, func(r resource.Resource) bool { return r.Ref() == e.ref }); j >= 0 {
 		t.cursor = j
 	}
+	b.landed = e.ref
 	if r, ok := b.selected(); ok && e.focus == paneRelations {
 		return b.focusOn(m, r)
 	}
@@ -1072,6 +1133,8 @@ func (b *browse) navBadge(m *Model, t *tab) (string, seg) {
 		return "", seg{m.spin.View(), lipgloss.NewStyle()}
 	case t.err != nil:
 		return "", seg{"✕", th.fg(th.bad)}
+	case t.loaded.IsZero() && t.lazy && !t.loading:
+		return "–", seg{" ", lipgloss.NewStyle()} // not scanned yet
 	case t.loaded.IsZero():
 		return "", seg{" ", lipgloss.NewStyle()}
 	}
@@ -1210,6 +1273,13 @@ func (b *browse) table(m *Model, t *tab, w, h int, focused bool) []string {
 	switch {
 	case t.err != nil:
 		return fill([]string{"  " + th.fg(th.bad).Render("✕ "+resource.ShortError(t.err))}, h)
+	case t.loaded.IsZero() && t.lazy && !t.loading:
+		out := []string{"  " + th.fg(th.text).Bold(true).Render(t.title) + th.fg(th.muted).Render(" runs when you open it"), ""}
+		for _, l := range strings.Split(lipgloss.NewStyle().Width(max(20, w-4)).Render(t.about), "\n") {
+			out = append(out, "  "+th.fg(th.muted).Render(l))
+		}
+		out = append(out, "", "  "+th.fg(th.accent).Render("→")+th.fg(th.muted).Render(" scan now · r scans again later"))
+		return fill(out, h)
 	case t.loaded.IsZero():
 		return fill([]string{"  " + m.spin.View() + th.fg(th.muted).Render(" Loading "+strings.ToLower(t.title)+"…")}, h)
 	case len(rows) == 0 && b.filter.Value() != "":

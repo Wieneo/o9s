@@ -184,6 +184,16 @@ func finalize() {
 }
 
 func register(sp *Spec) {
+	if list, kind := sp.List, sp.Kind; list != nil {
+		// Every fresh list is remembered for scans (see listed).
+		sp.List = func(ctx context.Context, s *cloud.Session) ([]Resource, error) {
+			rs, err := list(ctx, s)
+			if err == nil {
+				s.Remember(listKey(s, kind), slices.Clone(rs))
+			}
+			return rs, err
+		}
+	}
 	registry[sp.Kind] = sp
 	order = append(order, sp.Kind)
 }
@@ -260,6 +270,25 @@ func ShortError(err error) string {
 }
 
 // --- helpers ------------------------------------------------------------------
+
+// listTTL is how long scans (orphans, consistency, clusters, find) reuse a
+// list that was loaded moments ago – by the sidebar, the list you look at or
+// another scan – instead of asking the API again. A manual refresh (r) and
+// every action drop these.
+const listTTL = 30 * time.Second
+
+func listKey(s *cloud.Session, k Kind) string {
+	return fmt.Sprintf("list:%s:%v", k, s.AllProjects())
+}
+
+// listed is Spec.List for scans: a recent result is reused, and concurrent
+// scans needing the same list share one request.
+func listed(ctx context.Context, s *cloud.Session, k Kind) ([]Resource, error) {
+	rs, err := memo(ctx, s, listKey(s, k), listTTL, func(ctx context.Context) ([]Resource, error) {
+		return SpecFor(k).List(ctx, s)
+	})
+	return slices.Clone(rs), err
+}
 
 // fetch gets resources by ID concurrently. IDs that 404 become Missing
 // placeholders, which makes dangling references visible.

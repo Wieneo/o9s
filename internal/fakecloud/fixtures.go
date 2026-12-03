@@ -82,6 +82,12 @@ var (
 	VolStuck  = ID("volume/stuck-detaching")
 	SnapStuck = ID("snapshot/stuck-deleting")
 
+	// Keystone users that show up in server histories.
+	UserDemo    = "u-demo"
+	UserOncall  = ID("user/oncall")
+	UserAdmin   = ID("user/admin")
+	UserOctavia = ID("user/octavia")
+
 	// Cinder: in-use on web-1; Nova's web-1 does not have it.
 	VolStale = ID("volume/logs-1")
 
@@ -92,6 +98,7 @@ var (
 )
 
 const (
+	tsActions = "2006-01-02T15:04:05.000000" // Nova instance actions: no zone
 	tsNova    = "2026-10-01T09:30:00Z"
 	tsOctavia = "2026-10-01T09:30:00"
 	tsCinder  = "2026-10-01T09:30:00.000000"
@@ -262,7 +269,7 @@ func fixtures() map[string][]map[string]any {
 		if image != "" {
 			img = map[string]any{"id": image}
 		}
-		return map[string]any{"id": id, "name": name, "tenant_id": project, "user_id": "u-demo", "status": status,
+		return map[string]any{"id": id, "name": name, "tenant_id": project, "user_id": UserDemo, "status": status,
 			"created": tsNova, "updated": tsNova, "hostId": "h1",
 			"flavor":     map[string]any{"original_name": flavorName, "vcpus": 1, "ram": 2048, "disk": 20, "ephemeral": 0, "swap": 0},
 			"_flavor_id": flavorID,
@@ -375,7 +382,52 @@ func fixtures() map[string][]map[string]any {
 	add("snapshots", map[string]any{"id": SnapStuck, "name": "db-root-before-upgrade", "status": "deleting", "size": 40, "volume_id": VolDBRoot,
 		"os-extended-snapshot-attributes:project_id": ProjectDemo, "created_at": tsCinder, "updated_at": tsCinder, "metadata": map[string]any{}})
 
+	add("users",
+		map[string]any{"id": UserDemo, "name": "demo", "domain_id": "default", "enabled": true},
+		map[string]any{"id": UserOncall, "name": "oncall", "domain_id": "default", "enabled": true},
+		map[string]any{"id": UserAdmin, "name": "admin", "domain_id": "default", "enabled": true},
+		map[string]any{"id": UserOctavia, "name": "octavia", "domain_id": "default", "enabled": true},
+	)
+	// Instance actions, oldest first (the fake serves them newest first).
+	action := func(server, action, user, project, start, message string, events ...map[string]any) map[string]any {
+		var msg any
+		if message != "" {
+			msg = message
+		}
+		return map[string]any{"action": action, "instance_uuid": server, "request_id": "req-" + ID(server+action+start),
+			"user_id": user, "project_id": project, "start_time": start, "updated_at": start, "message": msg, "events": anys2(events)}
+	}
+	event := func(name, start, finish, result, host string, traceback any) map[string]any {
+		return map[string]any{"event": name, "start_time": start, "finish_time": finish, "result": result, "host": host, "traceback": traceback}
+	}
+	add("instance_actions",
+		action(ServerWeb1, "create", UserDemo, ProjectDemo, "2026-10-01T09:30:00.000000", "",
+			event("compute__do_build_and_run_instance", "2026-10-01T09:30:02.000000", "2026-10-01T09:30:41.000000", "Success", "compute-03", nil)),
+		action(ServerWeb1, "live-migration", UserAdmin, ProjectService, "2026-11-12T22:04:10.000000", "Error",
+			event("compute_check_can_live_migrate_destination", "2026-11-12T22:04:11.000000", "2026-11-12T22:04:12.000000", "Success", "compute-09", nil),
+			event("compute_live_migration", "2026-11-12T22:04:13.000000", "2026-11-12T22:06:58.000000", "Error", "compute-03",
+				"Traceback (most recent call last):\n  ...\nnova.exception.MigrationError: Migration error: memory copy did not converge\n")),
+		action(ServerWeb1, "live-migration", UserAdmin, ProjectService, "2026-11-12T22:15:30.000000", "",
+			event("compute_check_can_live_migrate_destination", "2026-11-12T22:15:31.000000", "2026-11-12T22:15:31.000000", "Success", "compute-07", nil),
+			event("compute_live_migration", "2026-11-12T22:15:32.000000", "2026-11-12T22:16:40.000000", "Success", "compute-03", nil),
+			event("compute_post_live_migration_at_destination", "2026-11-12T22:16:40.000000", "2026-11-12T22:16:44.000000", "Success", "compute-07", nil)),
+		action(ServerWeb1, "reboot", UserOncall, ProjectDemo, "2026-11-28T03:12:09.000000", "",
+			event("compute_reboot_instance", "2026-11-28T03:12:10.000000", "2026-11-28T03:12:51.000000", "Success", "compute-07", nil)),
+		action(ServerGone, "create", UserOctavia, ProjectService, "2026-10-01T09:30:00.000000", "",
+			event("compute__do_build_and_run_instance", "2026-10-01T09:30:02.000000", "2026-10-01T09:31:15.000000", "Success", "compute-05", nil)),
+		action(ServerGone, "delete", UserOctavia, ProjectService, "2026-11-20T14:47:31.000000", "",
+			event("compute_terminate_instance", "2026-11-20T14:47:32.000000", "2026-11-20T14:47:39.000000", "Success", "compute-05", nil)),
+	)
+
 	return d
+}
+
+func anys2(ms []map[string]any) []any {
+	out := make([]any, len(ms))
+	for i, m := range ms {
+		out[i] = m
+	}
+	return out
 }
 
 func anys(ss []string) []any {

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gophercloud/gophercloud/v2"
 
@@ -45,7 +46,8 @@ type Cloud struct {
 	mu    sync.Mutex
 	data  map[string][]map[string]any
 	calls []Call
-	token string // project ID of the most recent token
+	lists map[string]int // list requests per collection
+	token string         // project ID of the most recent token
 }
 
 // ID derives a stable UUID from a fixture name, e.g. ID("server/web-1").
@@ -91,6 +93,13 @@ func (c *Cloud) Calls() []Call {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.calls)
+}
+
+// Lists returns how often a collection was listed.
+func (c *Cloud) Lists(collection string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lists[collection]
 }
 
 // Get returns a copy of a stored object.
@@ -150,6 +159,7 @@ var routes = map[string]route{
 	"volume/types":                       {"volume_types", "volume_types", "volume_type"},
 	"image/images":                       {"images", "images", ""},
 	"identity/projects":                  {"projects", "projects", "project"},
+	"identity/users":                     {"users", "users", "user"},
 }
 
 func (c *Cloud) serve(w http.ResponseWriter, r *http.Request) {
@@ -220,6 +230,9 @@ func (c *Cloud) serve(w http.ResponseWriter, r *http.Request) {
 	case service == "identity" && len(rest) >= 1 && rest[0] == "projects" && !c.opts.Admin:
 		forbidden(w)
 		return
+	case service == "identity" && len(rest) >= 1 && rest[0] == "users" && !c.opts.Admin && (len(rest) < 2 || rest[1] != UserDemo):
+		forbidden(w) // non-admins may only read themselves
+		return
 	}
 
 	// Sub-resources and actions.
@@ -243,6 +256,8 @@ func (c *Cloud) serve(w http.ResponseWriter, r *http.Request) {
 		c.delete(w, r, rt, tail[0])
 	case len(tail) == 1 && r.Method == http.MethodPut:
 		c.update(w, rt, tail[0], body)
+	case len(tail) >= 2 && tail[1] == "os-instance-actions" && r.Method == http.MethodGet && rt.collection == "servers":
+		c.instanceActions(w, tail[0], tail[2:])
 	case len(tail) == 2 && tail[1] == "action" && r.Method == http.MethodPost && rt.collection == "servers":
 		c.serverAction(w, tail[0], body)
 	case len(tail) == 2 && tail[1] == "action" && r.Method == http.MethodPost:
@@ -340,7 +355,7 @@ func (c *Cloud) issueToken(w http.ResponseWriter, body []byte) {
 		"methods":    []string{"password"},
 		"expires_at": "2099-01-01T00:00:00.000000Z",
 		"issued_at":  "2026-01-01T00:00:00.000000Z",
-		"user":       map[string]any{"id": "u-demo", "name": "demo", "domain": map[string]any{"id": "default", "name": "Default"}},
+		"user":       map[string]any{"id": UserDemo, "name": "demo", "domain": map[string]any{"id": "default", "name": "Default"}},
 		"project":    map[string]any{"id": pid, "name": project["name"], "domain": map[string]any{"id": "default", "name": "Default"}},
 		"roles":      roles,
 		"catalog": []any{
@@ -432,6 +447,10 @@ func match(it map[string]any, k, v string) bool {
 }
 
 func (c *Cloud) list(w http.ResponseWriter, r *http.Request, rt route) {
+	if c.lists == nil {
+		c.lists = map[string]int{}
+	}
+	c.lists[rt.collection]++
 	q := r.URL.Query()
 	if rt.collection == "amphorae" && !c.opts.Admin {
 		forbidden(w)
@@ -583,6 +602,7 @@ func (c *Cloud) delete(w http.ResponseWriter, r *http.Request, rt route, id stri
 	}
 	switch rt.collection {
 	case "servers":
+		c.record(id, "delete")
 		// Nova deletes the ports it created and detaches volumes.
 		for _, p := range c.portsWhere(func(p map[string]any) bool { return p["device_id"] == id }) {
 			c.removePort(p["id"].(string))
@@ -663,9 +683,12 @@ func (c *Cloud) serverAction(w http.ResponseWriter, id string, body []byte) {
 	switch {
 	case hasKey(req, "os-start"):
 		it["status"], it["OS-EXT-STS:power_state"] = "ACTIVE", 1
+		c.record(id, "start")
 	case hasKey(req, "os-stop"):
 		it["status"], it["OS-EXT-STS:power_state"] = "SHUTOFF", 4
+		c.record(id, "stop")
 	case hasKey(req, "reboot"):
+		c.record(id, "reboot")
 	case hasKey(req, "os-getConsoleOutput"):
 		writeJSON(w, 200, map[string]any{"output": consoleLog(it["name"].(string))})
 		return
@@ -674,6 +697,60 @@ func (c *Cloud) serverAction(w http.ResponseWriter, id string, body []byte) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// record adds a Nova instance action, as the API does for every operation.
+func (c *Cloud) record(server, action string) {
+	now := time.Now().UTC().Format(tsActions)
+	c.data["instance_actions"] = append(c.data["instance_actions"], map[string]any{
+		"action": action, "instance_uuid": server, "request_id": "req-" + ID(fmt.Sprint(server, action, len(c.data["instance_actions"]))),
+		"user_id": UserDemo, "project_id": c.token, "start_time": now, "updated_at": now, "message": nil,
+		"events": []any{map[string]any{"event": "compute_" + strings.ReplaceAll(action, "-", "_") + "_instance",
+			"start_time": now, "finish_time": now, "result": "Success", "host": "compute-07", "traceback": nil}},
+	})
+}
+
+// instanceActions serves GET /servers/{id}/os-instance-actions[/{request}].
+// Like Nova, it answers for deleted servers too.
+func (c *Cloud) instanceActions(w http.ResponseWriter, server string, rest []string) {
+	var actions []map[string]any
+	for _, a := range c.data["instance_actions"] {
+		if a["instance_uuid"] == server {
+			actions = append(actions, a)
+		}
+	}
+	if _, it := c.find("servers", server); it == nil && len(actions) == 0 {
+		writeJSON(w, 404, map[string]any{"itemNotFound": map[string]any{"code": 404, "message": "Instance " + server + " could not be found."}})
+		return
+	}
+	if len(rest) == 0 {
+		var out []map[string]any
+		for _, a := range slices.Backward(actions) { // newest first
+			a = maps.Clone(a)
+			delete(a, "events")
+			out = append(out, a)
+		}
+		writeJSON(w, 200, map[string]any{"instanceActions": out})
+		return
+	}
+	for _, a := range actions {
+		if a["request_id"] == rest[0] {
+			a = maps.Clone(a)
+			if !c.opts.Admin { // tracebacks and hosts are admin-only
+				var evs []any
+				for _, e := range a["events"].([]any) {
+					e := maps.Clone(e.(map[string]any))
+					delete(e, "traceback")
+					delete(e, "host")
+					evs = append(evs, e)
+				}
+				a["events"] = evs
+			}
+			writeJSON(w, 200, map[string]any{"instanceAction": a})
+			return
+		}
+	}
+	writeJSON(w, 404, map[string]any{"itemNotFound": map[string]any{"code": 404, "message": "Action " + rest[0] + " not found"}})
 }
 
 func hasKey(m map[string]any, k string) bool {
