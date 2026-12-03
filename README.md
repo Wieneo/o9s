@@ -166,3 +166,7 @@ Built on [gophercloud](https://github.com/gophercloud/gophercloud), [tview](http
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md).
+
+## License
+
+[Apache-2.0](LICENSE)
