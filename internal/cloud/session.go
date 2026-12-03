@@ -75,6 +75,13 @@ func (s *Session) Memo(ctx context.Context, key string, ttl time.Duration, fn fu
 	}
 	s.memoMu.Unlock()
 	v, err, _ := s.flight.Do(key, func() (any, error) {
+		// Another caller may have finished between the check above and Do.
+		s.memoMu.Lock()
+		if e, ok := s.memo[key]; ok && time.Since(e.at) < ttl {
+			s.memoMu.Unlock()
+			return e.val, nil
+		}
+		s.memoMu.Unlock()
 		v, err := fn(ctx)
 		if err != nil {
 			return nil, err
