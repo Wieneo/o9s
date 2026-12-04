@@ -229,7 +229,7 @@ func (t *treeScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 		case key.Matches(msg, keys.Reroot) && n.res != nil && expandable(n):
 			return push(newTree(*n.res))
 		case key.Matches(msg, keys.Copy) && n.res != nil:
-			return copyID(m, *n.res)
+			return copyMenu(m, *n.res)
 		}
 	}
 	return nil

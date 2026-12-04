@@ -18,10 +18,11 @@ import (
 // their results fed back. Spinner ticks are dropped (they never end).
 
 type driver struct {
-	t      *testing.T
-	m      *Model
-	cloud  *fc.Cloud
-	budget int // messages left for the current keypress: catches loops
+	t         *testing.T
+	m         *Model
+	cloud     *fc.Cloud
+	budget    int    // messages left for the current keypress: catches loops
+	clipboard string // what the last tea.SetClipboard set
 }
 
 func start(t *testing.T, admin bool) *driver { return startSized(t, admin, 140, 44) }
@@ -74,6 +75,10 @@ func (d *driver) run(cmd tea.Cmd) {
 		// forever here; the real program runs them, tests don't need them.
 		if p := reflect.TypeOf(msg).PkgPath(); strings.Contains(p, "spinner") || strings.HasSuffix(p, "/cursor") ||
 			reflect.TypeOf(msg).Name() == "backgroundColorMsg" {
+			return
+		}
+		if reflect.TypeOf(msg).Name() == "setClipboardMsg" {
+			d.clipboard = reflect.ValueOf(msg).String()
 			return
 		}
 		if d.budget--; d.budget < 0 {
@@ -270,7 +275,18 @@ func TestNarrowShowsOneColumn(t *testing.T) {
 func TestCopyToast(t *testing.T) {
 	d := startSized(t, true, 180, 40)
 	d.press("c")
+	d.expect("copy · server db-1", "i  ID", "n  name  db-1", "a  address  10.0.0.20", "y  as YAML")
+	d.press("enter") // the ID
 	d.expect("✓ Copied ID of server db-1")
+	if d.clipboard != fc.ServerDB1 {
+		t.Errorf("clipboard %q", d.clipboard)
+	}
+	d.press("down", "down", "c", "a") // web-1: fixed and floating IP
+	d.expect("✓ Copied addresses of server web-1")
+	if d.clipboard != "10.0.0.11 203.0.113.11" {
+		t.Errorf("clipboard %q", d.clipboard)
+	}
+	d.press("up", "up")
 	d.press("t")
 	d.expect("Relations  ·  server db-1", "Volumes  1 ")
 }
@@ -761,4 +777,30 @@ func TestVolumeSetQuickPick(t *testing.T) {
 	if got, _ := d.cloud.Get("volumes", fc.VolData); got["bootable"] != "true" {
 		t.Errorf("bootable: %v", got["bootable"])
 	}
+}
+
+func TestDescribeSearch(t *testing.T) {
+	d := startSized(t, true, 160, 40)
+	d.press("down", "down", "d") // web-1
+	d.expect("Describe  ·  server web-1", "/ search")
+	d.press("/")
+	d.typ("addr")
+	d.expect("match 1/3") // searches as you type: addresses, and addr twice
+	d.press("enter")
+	d.expect("match 1/3 for “addr” · n next · N previous", "▌ ")
+	d.press("n", "n")
+	d.expect("match 3/3")
+	d.press("n") // wraps around
+	d.expect("match 1/3")
+	d.press("N")
+	d.expect("match 3/3")
+	d.press("esc") // clears the search …
+	d.expectNot("match")
+	d.press("esc") // … and then goes back
+	d.expect("Servers  4")
+	// No match says so.
+	d.press("d", "/")
+	d.typ("no-such-thing")
+	d.press("enter")
+	d.expect("no match for “no-such-thing”")
 }

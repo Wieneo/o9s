@@ -73,14 +73,15 @@ when rows are marked – and `?` lists the rest.
 | `↑` `↓` · `pgup` `pgdn` · `g` `G` | move |
 | `→` / `enter` · `←` | deeper (open, relations, go to) · one column back |
 | `esc` | back to where the last jump came from (or clear the filter) |
-| `/` | filter the list |
+| `/` · `S` | filter the list · sort it by a column (again: reverse) |
 | `:` / `ctrl+k` | go to any kind, or **find** an IP, UUID, MAC or text across everything |
 | `p` | search projects and switch to one |
 | `a` | actions for the selected (or marked) resources, also on a highlighted relation |
 | `ctrl+d` | delete – shows the plan first |
 | `space` · `ctrl+a` | mark · mark all (bulk actions and deletes; `esc` clears) |
 | `s` · `L` · `H` | load balancer health tree · server console (tail) · server history |
-| `t` · `d` · `c` | full relations tree · describe (YAML) · copy ID |
+| `t` · `d` · `c` | full relations tree · describe (YAML, `/` searches, `n`/`N`) · copy ID, name, addresses or YAML |
+| `y` · `n` | in dialogs: confirm · cancel (`enter` confirms harmless actions only) |
 | `!` · `x` | messages (with the API's whole answer and the request ID) · dismiss an error |
 | `r` · `?` · `q` | refresh · all keys · quit |
 
@@ -119,10 +120,12 @@ when rows are marked – and `?` lists the rest.
   on the refresh timer: `r` runs one again, and `r` and every action always fetch fresh lists.
 - **Actions** – `a` lists what applies to the selection: start/stop/reboot, LB/amphora failover,
   floating IP disassociation, image protection, and for volumes *set* (name, size, type, bootable,
-  read-only), *reset state*, *force detach* and *force delete*. *Reset state* is a quick pick: it
+  read-only – a quick pick of what to change, then just that field), *reset state*, *force detach*
+  and *force delete*. *Reset state* is a quick pick too: it
   shows what Cinder records and what o9s found (e.g. the server is gone), then one key per state –
   the suggested one first, so `a r enter` fixes a stuck volume; `o` opens the full form. Other
-  parameters are asked for in a form; everything else is confirmed with *Cancel* focused.
+  parameters are asked for in a form. Harmless actions confirm with `enter`; dangerous ones keep
+  *Cancel* focused and confirm with `y`.
 - **Dependency-aware deletes** – `ctrl+d` first shows what o9s will do (e.g. disassociate floating
   IPs → remove router interfaces → delete), what blocks it (*Show blockers* lists them) and what is
   affected. Resources of other projects and independent data (snapshots, protected images) are

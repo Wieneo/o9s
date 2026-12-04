@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image/color"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,14 +44,16 @@ type tab struct {
 	lazy  bool
 	about string
 
-	rows    []resource.Resource
-	err     error
-	loading bool
-	loaded  time.Time
-	seq     int
-	cursor  int
-	offset  int
-	marks   map[resource.Ref]bool // multi-select
+	rows     []resource.Resource
+	err      error
+	loading  bool
+	loaded   time.Time
+	seq      int
+	cursor   int
+	offset   int
+	marks    map[resource.Ref]bool // multi-select
+	sortCol  string                // column title to sort by ("" = kind and name)
+	sortDesc bool
 }
 
 func kindTab(sp *resource.Spec) *tab {
@@ -262,7 +265,7 @@ func (b *browse) keys() []key.Binding {
 			ks = append(ks, resourceKeys(r)...)
 			ks = append(ks, keys.Mark)
 		}
-		ks = append(ks, keys.Filter, keys.Sidebar, keys.MarkAll)
+		ks = append(ks, keys.Filter, keySort, keys.Sidebar, keys.MarkAll)
 	}
 	if n := len(b.history); n > 0 { // esc returns to where the last jump came from
 		ks = append(ks, key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back to "+b.history[n-1].label)))
@@ -440,12 +443,7 @@ func (b *browse) update(m *Model, msg tea.Msg) tea.Cmd {
 				t.err = msg.err
 			} else {
 				t.err, t.rows, t.loaded = nil, msg.rows, time.Now()
-				slices.SortStableFunc(t.rows, func(x, y resource.Resource) int {
-					if c := strings.Compare(string(x.Kind), string(y.Kind)); c != 0 && t.kind == "" {
-						return c
-					}
-					return strings.Compare(strings.ToLower(x.Display()), strings.ToLower(y.Display()))
-				})
+				sortRows(t)
 				if hadPrev {
 					if i := slices.IndexFunc(b.visible(t), func(r resource.Resource) bool { return r.Ref() == prev.Ref() }); i >= 0 {
 						t.cursor = i
@@ -630,6 +628,8 @@ func (b *browse) listKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 			}
 			return move(t.cursor + 1)
 		}
+	case key.Matches(msg, keySort) && len(t.rows) > 0:
+		return b.sortMenu(m)
 	case key.Matches(msg, keys.MarkAll):
 		vis := b.visible(t)
 		all := len(vis) > 0 && !slices.ContainsFunc(vis, func(r resource.Resource) bool { return !t.marks[r.Ref()] })
@@ -669,7 +669,7 @@ func (b *browse) listKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		}
 	case key.Matches(msg, keys.Copy):
 		if r, ok := b.selected(); ok {
-			return copyID(m, r)
+			return copyMenu(m, r)
 		}
 	case key.Matches(msg, keys.Refresh):
 		m.sess.Forget()
@@ -795,7 +795,7 @@ func (b *browse) relationsKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case key.Matches(msg, keys.Tree) && hasRelations(target):
 		return push(newTree(target))
 	case key.Matches(msg, keys.Copy):
-		return copyID(m, target)
+		return copyMenu(m, target)
 	}
 	return nil
 }
@@ -1078,7 +1078,58 @@ func (b *browse) paletteKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 
 // copyID puts a resource ID on the clipboard (OSC 52, works over SSH too).
 func copyID(m *Model, r resource.Resource) tea.Cmd {
-	return tea.Batch(tea.SetClipboard(r.ID), m.notify(toastOK, "Copied ID of "+kindLabel(r.Kind)+" "+label(r)))
+	return copyText(m, r.ID, "ID of "+kindLabel(r.Kind)+" "+label(r))
+}
+
+func copyText(m *Model, text, what string) tea.Cmd {
+	return tea.Batch(tea.SetClipboard(text), m.notify(toastOK, "Copied "+what))
+}
+
+// copyMenu offers what to copy: the ID (enter), the name, the addresses in
+// the resource's columns, or the whole resource as YAML. With nothing but an
+// ID it copies right away.
+func copyMenu(m *Model, r resource.Resource) tea.Cmd {
+	what := kindLabel(r.Kind) + " " + label(r)
+	items := []menuItem{{label: "ID", note: r.ID, key: 'i', run: func() tea.Cmd { return copyID(m, r) }}}
+	if r.Name != "" && r.Name != r.ID {
+		items = append(items, menuItem{label: "name", note: r.Name, key: 'n', run: func() tea.Cmd {
+			return copyText(m, r.Name, "name of "+what)
+		}})
+	}
+	if ips := addresses(r); len(ips) > 0 {
+		joined := strings.Join(ips, " ")
+		label := "address"
+		if len(ips) > 1 {
+			label = "addresses"
+		}
+		items = append(items, menuItem{label: label, note: joined, key: 'a', run: func() tea.Cmd {
+			return copyText(m, joined, label+" of "+what)
+		}})
+	}
+	if r.Raw != nil && !r.Missing {
+		items = append(items, menuItem{label: "as YAML", note: "everything describe shows", key: 'y', run: func() tea.Cmd {
+			return copyText(m, toYAML(r.Raw), what+" as YAML")
+		}})
+	}
+	if len(items) == 1 {
+		return items[0].run()
+	}
+	return m.open(&menuModal{title: "copy · " + what, items: items})
+}
+
+// addresses are the IP addresses and CIDRs in a resource's columns.
+func addresses(r resource.Resource) []string {
+	var out []string
+	fields := strings.FieldsFunc(strings.Join(append(slices.Clone(r.Cells), r.Info), " "), func(c rune) bool {
+		return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' || c == '.' || c == ':' || c == '/')
+	})
+	for _, f := range fields {
+		_, _, cidrErr := net.ParseCIDR(f)
+		if (net.ParseIP(f) != nil || cidrErr == nil) && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // --- view -----------------------------------------------------------------------------------
@@ -1413,7 +1464,7 @@ func (b *browse) table(m *Model, t *tab, w, h int, focused bool) []string {
 	cols := columns(t)
 	widths := make([]int, len(cols))
 	for i, c := range cols {
-		widths[i] = ansi.StringWidth(c.title)
+		widths[i] = ansi.StringWidth(headerTitle(t, c))
 		for _, r := range t.rows {
 			cw := min(c.max, ansi.StringWidth(c.cell(r)))
 			if slices.Contains(statusColumns, c.title) {
@@ -1455,7 +1506,11 @@ func (b *browse) table(m *Model, t *tab, w, h int, focused bool) []string {
 	var hdr line
 	hdr.add("    ", lipgloss.NewStyle())
 	for i, c := range cols {
-		hdr.add(padRight(c.title, widths[i])+"  ", th.fg(th.muted).Bold(true))
+		st := th.fg(th.muted).Bold(true)
+		if c.title == t.sortCol {
+			st = th.fg(th.accent).Bold(true)
+		}
+		hdr.add(padRight(headerTitle(t, c), widths[i])+"  ", st)
 	}
 	out := []string{hdr.render(w, nil)}
 

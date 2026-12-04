@@ -466,5 +466,5 @@ var keys = struct {
 	Reroot:     key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "open as tree")),
 	ClearInput: key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
 	Select:     key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select")),
-	Copy:       key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "copy id")),
+	Copy:       key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "copy…")),
 }
