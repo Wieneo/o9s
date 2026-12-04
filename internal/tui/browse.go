@@ -270,7 +270,7 @@ func (b *browse) keys() []key.Binding {
 	if n := len(b.history); n > 0 { // esc returns to where the last jump came from
 		ks = append(ks, key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back to "+b.history[n-1].label)))
 	}
-	return append(ks, keys.GoTo, keys.Project, keys.Help, keys.Refresh, keys.PgUp, keys.PgDown, keys.Top, keys.Bottom, keys.Quit)
+	return append(ks, keys.GoTo, keys.Project, keys.Help, keys.Refresh, keys.PgUp, keys.PgDown, keys.Top, keys.Bottom)
 }
 
 func (b *browse) init(m *Model) tea.Cmd {
@@ -493,6 +493,24 @@ func (b *browse) update(m *Model, msg tea.Msg) tea.Cmd {
 		slices.SortFunc(b.proj.rows, func(x, y resource.Resource) int {
 			return strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name))
 		})
+	case tea.PasteMsg:
+		var cmd tea.Cmd
+		switch {
+		case b.proj.on:
+			b.proj.input, cmd = b.proj.input.Update(msg)
+			b.proj.idx = 0
+		case b.palOn:
+			b.palette, cmd = b.palette.Update(msg)
+			b.palIdx = 0
+		case b.filterOn:
+			b.filter, cmd = b.filter.Update(msg)
+			t := b.tab()
+			t.cursor, t.offset = 0, 0
+		default:
+			return nil
+		}
+		b.collapse()
+		return tea.Batch(cmd, b.ensureScan(m))
 	case tea.KeyPressMsg:
 		cmd := b.key(m, msg)
 		b.collapse()

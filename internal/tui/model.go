@@ -228,8 +228,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, push(&messagesScreen{})
 			}
 			return m, nil
-		case !m.typing && key.Matches(msg, keys.Quit):
-			return m, tea.Quit
 		case !m.typing && key.Matches(msg, keys.Help):
 			m.fullHelp = !m.fullHelp
 			return m, nil
@@ -432,7 +430,7 @@ var keys = struct {
 	Move, Up, Down, PgUp, PgDown, Top, Bottom    key.Binding
 	Deeper, Relations, Sidebar, Close, Follow    key.Binding
 	Tree, Describe                               key.Binding
-	Filter, GoTo, Refresh, Back, Help, Quit      key.Binding
+	Filter, GoTo, Refresh, Back, Help            key.Binding
 	Toggle, Expand, Collapse, Reroot, ClearInput key.Binding
 	Select, Copy, Project                        key.Binding
 	Actions, Delete, Mark, MarkAll, Health, Logs key.Binding
@@ -463,9 +461,8 @@ var keys = struct {
 	Filter:     key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter")),
 	GoTo:       key.NewBinding(key.WithKeys(":", "ctrl+k"), key.WithHelp(":", "go to / find")),
 	Refresh:    key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh")),
-	Back:       key.NewBinding(key.WithKeys("esc", "backspace"), key.WithHelp("esc", "back")),
+	Back:       key.NewBinding(key.WithKeys("esc", "backspace", "q"), key.WithHelp("esc/q", "back")),
 	Help:       key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "more")),
-	Quit:       key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")),
 	Toggle:     key.NewBinding(key.WithKeys("enter", "space", " "), key.WithHelp("enter", "expand")),
 	Expand:     key.NewBinding(key.WithKeys("right", "l"), key.WithHelp("→", "expand")),
 	Collapse:   key.NewBinding(key.WithKeys("left", "h"), key.WithHelp("←", "collapse")),

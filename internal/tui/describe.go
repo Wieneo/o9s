@@ -152,12 +152,21 @@ func (d *describeScreen) keys() []key.Binding {
 		return []key.Binding{key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "done")), keys.ClearInput}
 	}
 	if len(d.matches) > 0 {
-		return []key.Binding{keyNext, keyPrev, keySearch, keys.Move, keys.PgUp, keys.PgDown, keys.Back, keys.Quit}
+		return []key.Binding{keyNext, keyPrev, keySearch, keys.Move, keys.PgUp, keys.PgDown, keys.Back}
 	}
-	return []key.Binding{keySearch, keys.Move, keys.PgUp, keys.PgDown, keys.Back, keys.Quit}
+	return []key.Binding{keySearch, keys.Move, keys.PgUp, keys.PgDown, keys.Back}
 }
 
 func (d *describeScreen) update(m *Model, msg tea.Msg) tea.Cmd {
+	if pm, ok := msg.(tea.PasteMsg); ok {
+		if !d.searching {
+			return nil
+		}
+		var cmd tea.Cmd
+		d.input, cmd = d.input.Update(pm)
+		d.search(m, d.input.Value())
+		return cmd
+	}
 	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return nil

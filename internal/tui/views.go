@@ -37,7 +37,7 @@ func newHealth(lb resource.Resource) *healthScreen { return &healthScreen{lb: lb
 func (h *healthScreen) crumb() string { return "health" }
 func (h *healthScreen) busy() bool    { return h.loading }
 func (h *healthScreen) keys() []key.Binding {
-	return []key.Binding{keys.Back, keys.Refresh, keys.Quit}
+	return []key.Binding{keys.Back, keys.Refresh}
 }
 
 func (h *healthScreen) init(m *Model) tea.Cmd { return h.fetch(m) }
@@ -166,7 +166,7 @@ func newConsole(srv resource.Resource) *consoleScreen {
 func (c *consoleScreen) crumb() string { return "console" }
 func (c *consoleScreen) busy() bool    { return c.loading }
 func (c *consoleScreen) keys() []key.Binding {
-	return []key.Binding{keys.Move, keyFollow, keyEnd, keys.PgUp, keys.PgDown, keys.Back, keys.Refresh, keys.Quit}
+	return []key.Binding{keys.Move, keyFollow, keyEnd, keys.PgUp, keys.PgDown, keys.Back, keys.Refresh}
 }
 
 func (c *consoleScreen) init(m *Model) tea.Cmd { return c.fetch(m) }

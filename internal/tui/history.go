@@ -51,7 +51,7 @@ func (h *historyScreen) keys() []key.Binding {
 	return []key.Binding{keys.Move,
 		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "steps")),
 		key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "copy request ID")),
-		keys.Back, keys.Refresh, keys.Quit}
+		keys.Back, keys.Refresh}
 }
 
 func (h *historyScreen) init(m *Model) tea.Cmd { return h.fetch(m) }

@@ -804,3 +804,42 @@ func TestDescribeSearch(t *testing.T) {
 	d.press("enter")
 	d.expect("no match for “no-such-thing”")
 }
+
+func TestPasteAndQBack(t *testing.T) {
+	d := start(t, true)
+	// Paste into the filter.
+	d.press("/")
+	d.send(tea.PasteMsg{Content: "web"})
+	d.expect("/ web", "web-1", "web-2")
+	d.press("esc")
+
+	// Paste into the go-to palette.
+	d.press(":")
+	d.send(tea.PasteMsg{Content: "vol"})
+	d.expect("go to", "Volumes", "Find “vol”")
+	d.press("enter")
+	d.expect("Volumes  7", "stuck-detaching")
+
+	// Paste into the describe search.
+	d.press(":")
+	d.typ("serv")
+	d.press("enter")
+	d.press("down", "down", "d", "/")
+	d.send(tea.PasteMsg{Content: "addr"})
+	d.expect("match 1/3")
+	d.press("esc", "esc")
+
+	// q closes the current view, it does not quit the program.
+	d.press("d")
+	d.expect("Describe  ·  server web-1")
+	d.press("q")
+	d.expect("Servers  4")
+	// At the root, q does nothing in particular — and no quit.
+	d.budget = 500
+	_, cmd := d.m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	if cmd != nil {
+		if _, ok := cmd().(tea.QuitMsg); ok {
+			t.Fatal("q at the root quits the program")
+		}
+	}
+}

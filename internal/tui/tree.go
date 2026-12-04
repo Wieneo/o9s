@@ -56,7 +56,7 @@ func (t *treeScreen) crumb() string { return "relations" }
 
 func (t *treeScreen) keys() []key.Binding {
 	return []key.Binding{keys.Move, keys.Toggle, keys.Describe, keys.Reroot, keys.Back, keys.Help,
-		keys.Copy, keys.Expand, keys.Collapse, keys.PgUp, keys.PgDown, keys.Quit}
+		keys.Copy, keys.Expand, keys.Collapse, keys.PgUp, keys.PgDown}
 }
 
 func (t *treeScreen) busy() bool {

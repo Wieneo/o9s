@@ -23,7 +23,7 @@ func (s *messagesScreen) init(*Model) tea.Cmd {
 }
 
 func (s *messagesScreen) keys() []key.Binding {
-	return []key.Binding{keys.Move, key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "copy message")), keys.Back, keys.Quit}
+	return []key.Binding{keys.Move, key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "copy message")), keys.Back}
 }
 
 // entry i of the screen is m.log[len-1-i]: newest first.
