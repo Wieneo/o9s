@@ -44,13 +44,14 @@ type Cloud struct {
 	srv  *httptest.Server
 	opts Options
 
-	mu      sync.Mutex
-	data    map[string][]map[string]any
-	calls   []Call
-	lists   map[string]int // list requests per collection
-	fails   []failure      // injected API errors (Fail)
-	console map[string]int // console requests per server
-	token   string         // project ID of the most recent token
+	mu           sync.Mutex
+	data         map[string][]map[string]any
+	calls        []Call
+	lists        map[string]int // list requests per collection
+	fails        []failure      // injected API errors (Fail)
+	console      map[string]int // console requests per server
+	token        string         // project ID of the most recent token
+	domainScoped bool           // the most recent token is scoped to the domain
 }
 
 // ID derives a stable UUID from a fixture name, e.g. ID("server/web-1").
@@ -236,7 +237,10 @@ func (c *Cloud) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case "volume":
 		if len(rest) > 1 {
-			rest = rest[2:]
+			rest = rest[1:] // strip v3
+			if len(rest) > 1 && slices.Contains([]string{"volumes", "snapshots", "types"}, rest[1]) {
+				rest = rest[1:] // project prefix of a project-scoped token
+			}
 		}
 	}
 
@@ -348,10 +352,47 @@ func (c *Cloud) issueToken(w http.ResponseWriter, body []byte) {
 				Project struct {
 					ID string `json:"id"`
 				} `json:"project"`
+				Domain struct {
+					ID   string `json:"id"`
+					Name string `json:"name"`
+				} `json:"domain"`
 			} `json:"scope"`
 		} `json:"auth"`
 	}
 	_ = json.Unmarshal(body, &req)
+	ep := func(typ, path string) map[string]any {
+		return map[string]any{"type": typ, "id": typ, "name": typ, "endpoints": []any{map[string]any{
+			"id": typ + "-public", "interface": "public", "region": "RegionOne", "region_id": "RegionOne", "url": c.srv.URL + path,
+		}}}
+	}
+	catalog := func(blockStorage string) []any {
+		return []any{
+			ep("identity", "/identity/v3/"),
+			ep("compute", "/compute/v2.1/"),
+			ep("network", "/network/"),
+			ep("load-balancer", "/load-balancer/"),
+			ep("block-storage", blockStorage),
+			ep("image", "/image/"),
+		}
+	}
+	if req.Auth.Scope.Domain.ID != "" || req.Auth.Scope.Domain.Name != "" {
+		// Domain-scoped token: only users with a role in the domain.
+		if !c.opts.Admin {
+			keystone401(w)
+			return
+		}
+		c.token, c.domainScoped = "", true
+		w.Header().Set("X-Subject-Token", "fake-domain-token")
+		writeJSON(w, 201, map[string]any{"token": map[string]any{
+			"methods":    []string{"password"},
+			"expires_at": "2099-01-01T00:00:00.000000Z",
+			"issued_at":  "2026-01-01T00:00:00.000000Z",
+			"user":       map[string]any{"id": UserDemo, "name": "demo", "domain": map[string]any{"id": "default", "name": "Default"}},
+			"roles":      []any{map[string]any{"id": "r-admin", "name": "admin"}},
+			"catalog":    catalog("/volume/v3/"),
+		}})
+		return
+	}
 	pid := req.Auth.Scope.Project.ID
 	if pid == "" {
 		pid = ProjectDemo
@@ -366,15 +407,15 @@ func (c *Cloud) issueToken(w http.ResponseWriter, body []byte) {
 		writeJSON(w, 401, map[string]any{"error": map[string]any{"code": 401, "message": "unknown project"}})
 		return
 	}
-	c.token = pid
+	if pid == ProjectService {
+		// Like Keystone: no role in the project, so no project-scoped token.
+		keystone401(w)
+		return
+	}
+	c.token, c.domainScoped = pid, false
 	roles := []any{map[string]any{"id": "r-member", "name": "member"}, map[string]any{"id": "r-reader", "name": "reader"}}
 	if c.opts.Admin {
 		roles = append(roles, map[string]any{"id": "r-admin", "name": "admin"})
-	}
-	ep := func(typ, path string) map[string]any {
-		return map[string]any{"type": typ, "id": typ, "name": typ, "endpoints": []any{map[string]any{
-			"id": typ + "-public", "interface": "public", "region": "RegionOne", "region_id": "RegionOne", "url": c.srv.URL + path,
-		}}}
 	}
 	w.Header().Set("X-Subject-Token", "fake-token-"+pid)
 	writeJSON(w, 201, map[string]any{"token": map[string]any{
@@ -384,19 +425,21 @@ func (c *Cloud) issueToken(w http.ResponseWriter, body []byte) {
 		"user":       map[string]any{"id": UserDemo, "name": "demo", "domain": map[string]any{"id": "default", "name": "Default"}},
 		"project":    map[string]any{"id": pid, "name": project["name"], "domain": map[string]any{"id": "default", "name": "Default"}},
 		"roles":      roles,
-		"catalog": []any{
-			ep("identity", "/identity/v3/"),
-			ep("compute", "/compute/v2.1/"),
-			ep("network", "/network/"),
-			ep("load-balancer", "/load-balancer/"),
-			ep("block-storage", "/volume/v3/"+pid+"/"),
-			ep("image", "/image/"),
-		},
+		"catalog":    catalog("/volume/v3/" + pid + "/"),
 	}})
+}
+
+// keystone401 answers like Keystone when the user lacks the role for the
+// requested scope.
+func keystone401(w http.ResponseWriter) {
+	writeJSON(w, 401, map[string]any{"error": map[string]any{"code": 401, "message": "The request you have made requires authentication."}})
 }
 
 // visible applies project scoping the way the real services do.
 func (c *Cloud) visible(rt route, it map[string]any, q url.Values) bool {
+	if c.opts.Admin && c.domainScoped {
+		return true // a domain-scoped admin token sees every project
+	}
 	owner := firstString(it, "project_id", "tenant_id", "os-vol-tenant-attr:tenant_id", "os-extended-snapshot-attributes:project_id", "owner")
 	switch rt.collection {
 	case "servers", "volumes", "snapshots":
@@ -463,7 +506,7 @@ func match(it map[string]any, k, v string) bool {
 		img, _ := it["image"].(map[string]any)
 		return img != nil && img["id"] == v
 	case "tenant_id", "project_id":
-		return firstString(it, "project_id", "tenant_id") == v
+		return firstString(it, "project_id", "tenant_id", "os-vol-tenant-attr:tenant_id", "os-extended-snapshot-attributes:project_id") == v
 	case "loadbalancer_id":
 		if _, ok := it[k]; !ok {
 			return it["_lb"] == v

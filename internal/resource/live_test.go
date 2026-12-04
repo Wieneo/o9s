@@ -77,6 +77,58 @@ func TestLiveChecks(t *testing.T) {
 	}
 }
 
+func TestLiveProjectSwitch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	s, err := cloud.Connect(ctx, cloud.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("cloud=%s project=%s user=%s admin=%v", s.CloudName, s.ProjectName, s.UserName, s.IsAdmin())
+
+	projs, err := resource.Projects(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Projects the user has no role in reject a project-scoped token; o9s
+	// falls back to a domain-scoped token and filters lists by project.
+	// Log what each list returns in that case (cloud policies may restrict
+	// cross-project reads, e.g. Nova on some clouds).
+	const maxFallbacks = 3
+	fallbacks := 0
+	for _, p := range projs {
+		if p.ID == s.ProjectID {
+			continue
+		}
+		ns, err := s.WithProject(ctx, p.ID)
+		if err != nil {
+			t.Logf("switch to %s: %s", p.Name, resource.ShortError(err))
+			continue
+		}
+		if !ns.DomainScoped() {
+			continue
+		}
+		fallbacks++
+		if fallbacks > maxFallbacks {
+			break
+		}
+		t.Logf("domain-scoped fallback for %s (%s)", p.Name, p.ID)
+		for _, k := range []resource.Kind{resource.KindServer, resource.KindNetwork, resource.KindPort, resource.KindVolume, resource.KindSnapshot, resource.KindImage} {
+			start := time.Now()
+			rs, lerr := resource.SpecFor(k).List(ctx, ns)
+			t.Logf("    %-10s %4d  %5dms  %s", k, len(rs), time.Since(start).Milliseconds(), resource.ShortError(lerr))
+			for _, r := range rs {
+				if r.ProjectID != "" && r.ProjectID != p.ID {
+					t.Errorf("    %s %s outside project %s", k, r.ID, p.Name)
+				}
+			}
+		}
+	}
+	if fallbacks == 0 {
+		t.Log("every project switch stayed project-scoped (no fallback needed)")
+	}
+}
+
 func TestLiveHistory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

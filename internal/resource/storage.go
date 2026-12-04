@@ -28,7 +28,7 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			pages, err := volumes.List(c, volumes.ListOpts{AllTenants: s.AllProjects()}).AllPages(ctx)
+			pages, err := volumes.List(c, volumes.ListOpts{AllTenants: s.AllProjects(), TenantID: projectFilter(s)}).AllPages(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -151,7 +151,13 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			pages, err := images.List(c, images.ListOpts{Limit: 1000}).AllPages(ctx)
+			opts := images.ListOpts{Limit: 1000}
+			// A domain-scoped token sees every project's images; the owner
+			// filter is the closest match for a project view.
+			if s.DomainScoped() {
+				opts.Owner = projectFilter(s)
+			}
+			pages, err := images.List(c, opts).AllPages(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -226,6 +232,7 @@ func snapshotsWhere(ctx context.Context, s *cloud.Session, opts snapshots.ListOp
 	if err != nil {
 		return nil, err
 	}
+	opts.TenantID = projectFilter(s) // no-op for project-scoped tokens, see serversWhere
 	pages, err := snapshots.List(c, opts).AllPages(ctx)
 	if err != nil {
 		return nil, err

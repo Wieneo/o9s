@@ -50,7 +50,8 @@ type Session struct {
 	tls      *tls.Config
 	provider *gophercloud.ProviderClient
 
-	allProjects atomic.Bool
+	allProjects  atomic.Bool
+	domainScoped bool // token scoped to the user's domain, lists must filter by project
 
 	mu      sync.Mutex
 	clients map[string]*gophercloud.ServiceClient
@@ -203,12 +204,20 @@ func (s *Session) IsAdmin() bool {
 func (s *Session) AllProjects() bool     { return s.allProjects.Load() }
 func (s *Session) SetAllProjects(v bool) { s.allProjects.Store(v) }
 
+// DomainScoped reports whether the token is scoped to the user's domain
+// rather than a project, so lists must be filtered by project.
+func (s *Session) DomainScoped() bool { return s.domainScoped }
+
 // CanSwitchProject reports whether the credentials can be re-scoped.
 func (s *Session) CanSwitchProject() bool {
 	return s.ao.ApplicationCredentialID == "" && s.ao.ApplicationCredentialName == "" && s.ao.TokenID == ""
 }
 
-// WithProject returns a new session scoped to the given project.
+// WithProject returns a new session scoped to the given project. Keystone
+// rejects a project-scoped token when the user has no role in the project
+// (401 "requires authentication"), even for domain admins; in that case a
+// domain admin gets a domain-scoped token instead and o9s filters lists by
+// project.
 func (s *Session) WithProject(ctx context.Context, projectID string) (*Session, error) {
 	if !s.CanSwitchProject() {
 		return nil, errors.New("application credentials and tokens are bound to one project")
@@ -217,9 +226,22 @@ func (s *Session) WithProject(ctx context.Context, projectID string) (*Session, 
 	ao.Scope = &gophercloud.AuthScope{ProjectID: projectID}
 	ao.TenantID, ao.TenantName = projectID, ""
 	ns, err := authenticate(ctx, s.CloudName, ao, s.eo, s.tls)
-	if err != nil {
+	if err == nil {
+		ns.SetAllProjects(false)
+		return ns, nil
+	}
+	if !s.IsAdmin() || s.UserDomain == "" {
 		return nil, err
 	}
+	dao := s.ao
+	dao.Scope = &gophercloud.AuthScope{DomainName: s.UserDomain}
+	dao.TenantID, dao.TenantName = "", ""
+	ns, derr := authenticate(ctx, s.CloudName, dao, s.eo, s.tls)
+	if derr != nil {
+		return nil, err // the project-scope failure is the accurate one
+	}
+	ns.domainScoped = true
+	ns.ProjectID = projectID
 	ns.SetAllProjects(false)
 	return ns, nil
 }

@@ -205,6 +205,10 @@ func serversWhere(ctx context.Context, s *cloud.Session, opts servers.ListOpts) 
 	if err != nil {
 		return nil, err
 	}
+	// A domain-scoped token (project switch fallback) would list every
+	// project's servers; the project filter is a no-op for project-scoped
+	// tokens.
+	opts.TenantID = projectFilter(s)
 	pages, err := servers.List(c, opts).AllPages(ctx)
 	if err != nil {
 		return nil, err

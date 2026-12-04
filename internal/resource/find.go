@@ -46,7 +46,7 @@ func find(ctx context.Context, s *cloud.Session, q string) ([]Resource, error) {
 	case uuidRe.MatchString(q):
 		return findID(ctx, s, q)
 	case macRe.MatchString(q):
-		return noted("MAC address")(portsWhere(ctx, s, ports.ListOpts{MACAddress: strings.ToLower(q)}))
+		return noted("MAC address")(portsWhere(ctx, s, ports.ListOpts{MACAddress: strings.ToLower(q), ProjectID: projectFilter(s)}))
 	}
 	return findText(ctx, s, q)
 }
@@ -104,7 +104,7 @@ func findIP(ctx context.Context, s *cloud.Session, ip string) ([]Resource, error
 	return gatherNoted(ctx,
 		func(ctx context.Context) ([]Resource, error) {
 			// The port and whatever is plugged into it (server, router, LB…).
-			ps, err := portsRaw(ctx, s, ports.ListOpts{FixedIPs: []ports.FixedIPOpts{{IPAddress: ip}}})
+			ps, err := portsRaw(ctx, s, ports.ListOpts{FixedIPs: []ports.FixedIPOpts{{IPAddress: ip}}, ProjectID: projectFilter(s)})
 			if err != nil {
 				return nil, err
 			}
@@ -126,13 +126,13 @@ func findIP(ctx context.Context, s *cloud.Session, ip string) ([]Resource, error
 			return out, nil
 		},
 		func(ctx context.Context) ([]Resource, error) {
-			return noted("floating IP")(floatingIPsWhere(ctx, s, floatingips.ListOpts{FloatingIP: ip}))
+			return noted("floating IP")(floatingIPsWhere(ctx, s, floatingips.ListOpts{FloatingIP: ip, ProjectID: projectFilter(s)}))
 		},
 		func(ctx context.Context) ([]Resource, error) {
-			return noted("fixed IP behind floating IP")(floatingIPsWhere(ctx, s, floatingips.ListOpts{FixedIP: ip}))
+			return noted("fixed IP behind floating IP")(floatingIPsWhere(ctx, s, floatingips.ListOpts{FixedIP: ip, ProjectID: projectFilter(s)}))
 		},
 		func(ctx context.Context) ([]Resource, error) {
-			return noted("VIP address")(loadBalancersWhere(ctx, s, loadbalancers.ListOpts{VipAddress: ip}))
+			return noted("VIP address")(loadBalancersWhere(ctx, s, loadbalancers.ListOpts{VipAddress: ip, ProjectID: projectFilter(s)}))
 		},
 		func(ctx context.Context) ([]Resource, error) {
 			var fns []func(context.Context) ([]Resource, error)
@@ -161,7 +161,7 @@ func findIP(ctx context.Context, s *cloud.Session, ip string) ([]Resource, error
 			if err != nil {
 				return nil, err
 			}
-			pages, err := subnets.List(c, subnets.ListOpts{}).AllPages(ctx)
+			pages, err := subnets.List(c, subnets.ListOpts{ProjectID: projectFilter(s)}).AllPages(ctx)
 			if err != nil {
 				return nil, err
 			}

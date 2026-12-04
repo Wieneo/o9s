@@ -606,6 +606,7 @@ func routersWhere(ctx context.Context, s *cloud.Session, opts routers.ListOpts) 
 	if err != nil {
 		return nil, err
 	}
+	opts.ProjectID = projectFilter(s) // no-op for project-scoped tokens, see serversWhere
 	pages, err := routers.List(c, opts).AllPages(ctx)
 	if err != nil {
 		return nil, err

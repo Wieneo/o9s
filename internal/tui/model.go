@@ -275,6 +275,9 @@ func (m *Model) switchProject(p resource.Resource) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		ns, err := old.WithProject(ctx, p.ID)
+		if ns != nil && ns.ProjectName == "" {
+			ns.ProjectName = p.Name // the domain-scoped fallback token names no project
+		}
 		return projectSwitchedMsg{ns, err}
 	})
 }
@@ -398,6 +401,9 @@ func (m *Model) header() string {
 		ctx += " · " + m.sess.Region
 	}
 	ctx += " · " + m.sess.ProjectName
+	if m.sess.DomainScoped() {
+		ctx += " (no role)" // switched with a domain token; some lists may be policy-restricted
+	}
 	left := " " + pill.String() + "  " + m.th.fg(m.th.muted).Render(ctx)
 	var crumbs []string
 	for i, s := range m.stack {
