@@ -43,6 +43,11 @@ const (
 	kopsRole          = "KopsRole"
 	kopsInstanceGroup = "KopsInstanceGroup"
 	kopsEtcdPrefix    = "k8s.io/etcd/"
+	// The generic in-cluster name CCM and the Cinder CSI driver use in their
+	// names, descriptions and volume metadata. It is not the OpenStack
+	// cluster name nodes carry (e.g. "prod.k8s.local"), so claims using it
+	// carry no cluster information.
+	k8sInternalCluster = "kubernetes"
 )
 
 // tagValue returns the value of a "key=value" Neutron tag.
@@ -143,7 +148,17 @@ func parseKubeService(name string) (K8s, bool) {
 		return K8s{}, false
 	}
 	n := len(parts)
-	return K8s{Cluster: strings.Join(parts[:n-2], "_"), Role: "service", Namespace: parts[n-2], Name: parts[n-1]}, true
+	k := K8s{Cluster: strings.Join(parts[:n-2], "_"), Role: "service", Namespace: parts[n-2], Name: parts[n-1]}
+	return serviceClaim(k)
+}
+
+// serviceClaim drops CCM claims that use the generic in-cluster name, which
+// is not an OpenStack cluster name.
+func serviceClaim(k K8s) (K8s, bool) {
+	if k.Cluster == k8sInternalCluster {
+		return K8s{}, false
+	}
+	return k, true
 }
 
 // parseServiceDescription parses OCCM descriptions such as
@@ -158,7 +173,7 @@ func parseServiceDescription(desc string) (K8s, bool) {
 		return K8s{}, false
 	}
 	ns, name, _ := strings.Cut(svc, "/")
-	return K8s{Cluster: strings.TrimSpace(cluster), Role: "service", Namespace: ns, Name: name}, true
+	return serviceClaim(K8s{Cluster: strings.TrimSpace(cluster), Role: "service", Namespace: ns, Name: name})
 }
 
 // K8sOf reports the Kubernetes cluster a resource belongs to, if any.
@@ -181,6 +196,12 @@ func K8sOf(r Resource) (K8s, bool) {
 		}
 	case volumes.Volume:
 		if c := raw.Metadata["cinder.csi.openstack.org/cluster"]; c != "" {
+			// A generic name is the driver's own in-cluster name, not an
+			// OpenStack cluster name: keep the PVC identity, the cluster is
+			// resolved from the attached node (clusterOf).
+			if c == k8sInternalCluster {
+				c = ""
+			}
 			return K8s{Cluster: c, Distro: distro(c), Role: "pvc", Namespace: raw.Metadata["csi.storage.k8s.io/pvc/namespace"], Name: raw.Metadata["csi.storage.k8s.io/pvc/name"]}, true
 		}
 		if c := clusterFromMeta(raw.Metadata); c != "" {
@@ -239,6 +260,28 @@ func infraOf(name string, tags []string) (K8s, bool) {
 	return K8s{}, false
 }
 
+// clusterOf reports the cluster a resource is attributed to, given the
+// cluster of each server in scope. Volumes follow the cluster of the server
+// they are attached to: their CSI cluster metadata is the driver's own
+// in-cluster name, not the OpenStack cluster name the nodes carry. A claim
+// without a cluster name is not a claim.
+func clusterOf(r Resource, srvCluster map[string]string) (K8s, bool) {
+	k, ok := K8sOf(r)
+	if ok {
+		if v, is := r.Raw.(volumes.Volume); is {
+			for _, a := range v.Attachments {
+				if c := srvCluster[a.ServerID]; c != "" {
+					k.Cluster = c
+				}
+			}
+		}
+		if k.Cluster == "" {
+			return K8s{}, false
+		}
+	}
+	return k, ok
+}
+
 // K8sLabel is K8sOf(r).Label() or "".
 func K8sLabel(r Resource) string {
 	k, _ := K8sOf(r)
@@ -286,11 +329,19 @@ func scanClusters(ctx context.Context, s *cloud.Session) (map[string]*clusterInf
 	}
 	_, err := gather(ctx, fns...)
 	byKind := map[Kind][]Resource{}
-	clusters := map[string]*clusterInfo{}
 	for i, m := range clusterMembers {
 		byKind[m.kind] = lists[i]
-		for _, r := range lists[i] {
-			k, ok := K8sOf(r)
+	}
+	srvCluster := map[string]string{} // server ID → cluster, for volume attribution
+	for _, r := range byKind[KindServer] {
+		if k, ok := K8sOf(r); ok {
+			srvCluster[r.ID] = k.Cluster
+		}
+	}
+	clusters := map[string]*clusterInfo{}
+	for _, m := range clusterMembers {
+		for _, r := range byKind[m.kind] {
+			k, ok := clusterOf(r, srvCluster)
 			if !ok {
 				continue
 			}

@@ -240,9 +240,15 @@ func Orphans(ctx context.Context, s *cloud.Session) ([]Resource, error) {
 			}
 		}
 	}
+	srvCluster := map[string]string{} // server ID → cluster, for volume attribution
+	for _, r := range srv {
+		if k, ok := K8sOf(r); ok {
+			srvCluster[r.ID] = k.Cluster
+		}
+	}
 	for _, list := range [][]Resource{fips, vols, lbs, sgs} {
 		for _, r := range list {
-			if k, ok := K8sOf(r); ok && !alive[k.Cluster] {
+			if k, ok := clusterOf(r, srvCluster); ok && !alive[k.Cluster] {
 				report(r, "cluster "+ShortCluster(k.Cluster)+" gone? (no nodes/network)")
 			}
 		}
