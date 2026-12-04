@@ -479,3 +479,38 @@ func TestResetStateChoices(t *testing.T) {
 		}
 	}
 }
+
+func TestVolumeSetChangesOnlyWhatIsGiven(t *testing.T) {
+	f, s := setup(t, true)
+	ctx := context.Background()
+	r := get(t, s, resource.KindVolume, fc.VolData)
+	act, _ := resource.SpecFor(resource.KindVolume).Action("set", r)
+	// Only the size: no rename, no retype, nothing else.
+	if err := act.RunWith(ctx, s, r, map[string]string{"size": "30"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := f.Get("volumes", fc.VolData)
+	if got["size"] != float64(30) && got["size"] != 30 {
+		t.Errorf("size %v", got["size"])
+	}
+	if got["name"] != "data-1" {
+		t.Errorf("renamed to %q", got["name"])
+	}
+	for _, c := range f.Calls() {
+		if c.Method == "PUT" || strings.Contains(c.Body, "retype") || strings.Contains(c.Body, "bootable") || strings.Contains(c.Body, "readonly") {
+			t.Errorf("changed more than the size: %v", c)
+		}
+	}
+	// The quick pick offers one thing at a time.
+	ch, err := act.Choices(ctx, s, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, c := range ch.Options {
+		keys = append(keys, string(c.Key)+" "+c.Label)
+	}
+	if got := strings.Join(keys, ", "); got != "n name…, d description…, s size…, t type…, b make bootable, r make read-only" {
+		t.Errorf("options: %s", got)
+	}
+}

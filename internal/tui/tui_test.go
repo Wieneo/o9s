@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,9 +18,10 @@ import (
 // their results fed back. Spinner ticks are dropped (they never end).
 
 type driver struct {
-	t     *testing.T
-	m     *Model
-	cloud *fc.Cloud
+	t      *testing.T
+	m      *Model
+	cloud  *fc.Cloud
+	budget int // messages left for the current keypress: catches loops
 }
 
 func start(t *testing.T, admin bool) *driver { return startSized(t, admin, 140, 44) }
@@ -38,6 +40,7 @@ func startWith(t *testing.T, admin bool, w, h int, opts Options) (d *driver) {
 	}
 	d = &driver{t: t, m: New(s, opts), cloud: f}
 	d.send(tea.WindowSizeMsg{Width: w, Height: h})
+	d.budget = 500
 	d.run(d.m.Init())
 	d.press("right") // from the sidebar into the server list
 	return d
@@ -67,8 +70,14 @@ func (d *driver) run(cmd tea.Cmd) {
 			d.run(c)
 		}
 	default:
-		if strings.Contains(reflect.TypeOf(msg).PkgPath(), "spinner") || reflect.TypeOf(msg).Name() == "backgroundColorMsg" {
+		// Timers that re-arm themselves (spinner, cursor blink) would run
+		// forever here; the real program runs them, tests don't need them.
+		if p := reflect.TypeOf(msg).PkgPath(); strings.Contains(p, "spinner") || strings.HasSuffix(p, "/cursor") ||
+			reflect.TypeOf(msg).Name() == "backgroundColorMsg" {
 			return
+		}
+		if d.budget--; d.budget < 0 {
+			d.t.Fatalf("message loop: %T keeps coming", msg)
 		}
 		d.send(msg)
 	}
@@ -76,6 +85,7 @@ func (d *driver) run(cmd tea.Cmd) {
 
 func (d *driver) press(keys ...string) {
 	for _, k := range keys {
+		d.budget = 500
 		var msg tea.KeyPressMsg
 		switch k {
 		case "enter":
@@ -96,7 +106,7 @@ func (d *driver) press(keys ...string) {
 			msg = tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
 		case "space":
 			msg = tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
-		case "ctrl+a", "ctrl+d", "ctrl+k":
+		case "ctrl+a", "ctrl+d", "ctrl+k", "ctrl+u":
 			msg = tea.KeyPressMsg{Code: rune(k[5]), Mod: tea.ModCtrl}
 		default:
 			r := []rune(k)[0]
@@ -322,6 +332,7 @@ func TestStartsInTheSidebar(t *testing.T) {
 	}
 	d := &driver{t: t, m: New(sess, Options{})}
 	d.send(tea.WindowSizeMsg{Width: 160, Height: 40})
+	d.budget = 500
 	d.run(d.m.Init())
 	// Servers is selected in the sidebar; the list shows its rows, but none
 	// of them is highlighted until you move into it.
@@ -344,8 +355,14 @@ func TestDeletePlanAndBulkDelete(t *testing.T) {
 	d.press("enter", "ctrl+a")
 	d.expect("2 marked", "✓")
 	d.press("ctrl+d")
-	d.expect("Delete 2 resources (1 fip, 1 volume)?", "Delete 2")
-	d.press("tab", "enter")
+	d.expect("Delete 2 resources (1 fip, 1 volume)?", "Delete 2", "y delete 2", "enter cancel")
+	d.press("enter") // dangerous: Cancel is focused
+	d.expectNot("Delete 2 resources")
+	if calls := d.cloud.Calls(); len(calls) != 0 {
+		t.Fatalf("enter deleted something: %v", calls)
+	}
+	d.press("ctrl+d")
+	d.press("y")
 	d.expect("Deleting 2 resources (1 fip, 1 volume): done")
 	for coll, id := range map[string]string{"floatingips": fc.FIPUnused, "volumes": fc.VolScratch} {
 		if _, ok := d.cloud.Get(coll, id); ok {
@@ -388,8 +405,8 @@ func TestActionMenuAndReadOnly(t *testing.T) {
 	d.expect("actions · server db-1", "Start", "Reboot (hard)", "Delete")
 	d.expectNot("Stop ")
 	d.press("s")
-	d.expect("Start server db-1?", "Cancel")
-	d.press("tab", "enter")
+	d.expect("Start server db-1?", "Cancel", "y start", "n cancel")
+	d.press("enter") // harmless: the Start button is focused
 	d.expect("Starting server db-1: done")
 	if got, _ := d.cloud.Get("servers", fc.ServerDB1); got["status"] != "ACTIVE" {
 		t.Errorf("db-1 status %v", got["status"])
@@ -493,7 +510,7 @@ func TestServerHistory(t *testing.T) {
 	d.press("esc")
 
 	// Actions show up in the history: start db-1, then look.
-	d.press("g", "a", "s", "tab", "enter")
+	d.press("g", "a", "s", "y")
 	d.expect("Starting server db-1: done")
 	d.press("H")
 	d.expect("History  ·  server db-1", "1 actions", "start", "demo")
@@ -619,6 +636,7 @@ func TestNoCircles(t *testing.T) {
 			sub = n
 		}
 	})
+	d.budget = 500
 	d.run(tr.expand(d.m, sub))
 	d.expect("router router1  ↩ above")
 	walk(sub, func(n *tnode) {
@@ -701,7 +719,7 @@ func TestErrorsCanBeRead(t *testing.T) {
 	d := startSized(t, true, 160, 40)
 	msg := "Cannot 'start' instance db-1 while it is in task_state powering-on: an earlier start is still running on compute-07"
 	d.cloud.Fail("POST", "/action", 409, msg)
-	d.press("a", "s", "tab", "enter") // start db-1
+	d.press("a", "s", "enter") // start db-1
 	// The toast wraps instead of cutting, and stays until dismissed.
 	d.expect("Starting server db-1: 1 failed", "db-1: HTTP 409", "still running on", "x dismiss · ! details")
 	d.press("x")
@@ -719,4 +737,28 @@ func TestErrorsCanBeRead(t *testing.T) {
 	d.typ("rout")
 	d.press("enter", "r")
 	d.expect("Routers could not be loaded", "Neutron server is temporarily unavailable", "HTTP 503", "r tries again")
+}
+
+func TestVolumeSetQuickPick(t *testing.T) {
+	d := startSized(t, true, 180, 44)
+	d.press(":")
+	d.typ("vol")
+	d.press("enter", "g", "a", "e") // data-1
+	d.expect("Set properties · volume data-1", "20 GiB · ssd · not bootable · read-write",
+		"n  name…", "s  size…  now 20 GiB, can only grow", "t  type…", "b  make bootable", "r  make read-only", "o  all fields…")
+	d.press("s")
+	d.expect("Size in GiB", "20")
+	d.press("ctrl+u")
+	d.typ("30")
+	d.press("enter")
+	d.expect("Updating volume data-1: done")
+	if got, _ := d.cloud.Get("volumes", fc.VolData); fmt.Sprint(got["size"]) != "30" || got["name"] != "data-1" {
+		t.Errorf("after set: size %v name %v", got["size"], got["name"])
+	}
+	// Toggles apply at once.
+	d.press("a", "e", "b")
+	d.expect("Updating volume data-1: done")
+	if got, _ := d.cloud.Get("volumes", fc.VolData); got["bootable"] != "true" {
+		t.Errorf("bootable: %v", got["bootable"])
+	}
 }

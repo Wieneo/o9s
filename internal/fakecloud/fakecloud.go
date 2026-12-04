@@ -287,7 +287,7 @@ func (c *Cloud) serve(w http.ResponseWriter, r *http.Request) {
 	case len(tail) == 2 && tail[1] == "action" && r.Method == http.MethodPost && rt.collection == "servers":
 		c.serverAction(w, tail[0], body)
 	case len(tail) == 2 && tail[1] == "action" && r.Method == http.MethodPost:
-		c.cinderAction(w, rt.collection, tail[0], body)
+		c.cinderAction(w, rt.collection, tail[0], body, r.Header.Get("OpenStack-API-Version"))
 	case len(tail) == 2 && tail[1] == "failover" && r.Method == http.MethodPut:
 		c.failover(w, rt, tail[0])
 	case len(tail) == 3 && tail[1] == "os-volume_attachments" && r.Method == http.MethodDelete:
@@ -973,7 +973,7 @@ func (c *Cloud) lbStatus(w http.ResponseWriter, id string) {
 }
 
 // cinderAction implements the Cinder volume/snapshot actions o9s uses.
-func (c *Cloud) cinderAction(w http.ResponseWriter, coll, id string, body []byte) {
+func (c *Cloud) cinderAction(w http.ResponseWriter, coll, id string, body []byte, version string) {
 	_, it := c.find(coll, id)
 	if it == nil {
 		writeJSON(w, 404, map[string]any{"itemNotFound": map[string]any{"message": "not found"}})
@@ -1006,7 +1006,7 @@ func (c *Cloud) cinderAction(w http.ResponseWriter, coll, id string, body []byte
 		case "os-force_delete":
 			c.remove(coll, id)
 		case "os-extend":
-			if it["status"] == "in-use" {
+			if it["status"] == "in-use" && !atLeast(version, 3, 42) {
 				writeJSON(w, 400, map[string]any{"badRequest": map[string]any{"message": "Volume cannot be extended while in-use (needs microversion 3.42)"}})
 				return
 			}
@@ -1028,4 +1028,14 @@ func (c *Cloud) cinderAction(w http.ResponseWriter, coll, id string, body []byte
 		}
 	}
 	w.WriteHeader(code)
+}
+
+// atLeast reports whether an "OpenStack-API-Version: volume 3.42" header
+// asks for at least major.minor.
+func atLeast(header string, major, minor int) bool {
+	var maj, min int
+	if _, err := fmt.Sscanf(strings.TrimPrefix(header, "volume "), "%d.%d", &maj, &min); err != nil {
+		return false
+	}
+	return maj > major || maj == major && min >= minor
 }

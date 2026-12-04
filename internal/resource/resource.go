@@ -120,6 +120,7 @@ type Action struct {
 type Choices struct {
 	Context []string // facts shown above the options
 	Options []Choice
+	Other   string // label of the entry that opens the full Form ("other…")
 }
 
 // Choice is one ready-made answer.
@@ -129,6 +130,7 @@ type Choice struct {
 	Note      string // why, e.g. "the server is gone"
 	Suggested bool   // o9s recommends it: listed first, enter picks it
 	Values    map[string]string
+	Ask       []Field // asked for before running (e.g. the new size)
 }
 
 // Form describes the parameters of an action.

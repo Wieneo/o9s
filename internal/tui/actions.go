@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -171,18 +172,24 @@ type dialogModal struct {
 	title   string
 	body    []line
 	buttons []string
-	idx     int
+	idx     int    // the focused button: Cancel for dangerous dialogs, OK otherwise
+	yes     string // the button y presses ("" for none); n and esc cancel
 	danger  bool
 	scroll  int
 	choose  func(label string) tea.Cmd
 }
 
 func (d *dialogModal) keys() []key.Binding {
-	return []key.Binding{
-		key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab/←→", "button")),
-		keys.Select, keys.ClearInput,
-		key.NewBinding(key.WithKeys("up"), key.WithHelp("↑↓", "scroll")),
+	var ks []key.Binding
+	if d.yes != "" {
+		ks = append(ks, key.NewBinding(key.WithKeys("y"), key.WithHelp("y", strings.ToLower(d.yes))))
 	}
+	return append(ks,
+		key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "cancel")),
+		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", strings.ToLower(d.buttons[d.idx]))),
+		key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab/←→", "button")),
+		key.NewBinding(key.WithKeys("up"), key.WithHelp("↑↓", "scroll")),
+	)
 }
 
 func (d *dialogModal) update(m *Model, msg tea.Msg) tea.Cmd {
@@ -191,9 +198,14 @@ func (d *dialogModal) update(m *Model, msg tea.Msg) tea.Cmd {
 		return nil
 	}
 	switch km.String() {
-	case "esc", "q":
+	case "esc", "q", "n":
 		m.closeModal()
 		return d.choose("")
+	case "y":
+		if d.yes != "" {
+			m.closeModal()
+			return d.choose(d.yes)
+		}
 	case "tab", "right", "l":
 		d.idx = (d.idx + 1) % len(d.buttons)
 	case "shift+tab", "left", "h":
@@ -236,9 +248,14 @@ func (d *dialogModal) view(m *Model, w, h int) []string {
 	return th.box(d.title, lines, width, len(lines)+2, true)
 }
 
-// confirm asks before an action; Cancel is focused by default.
+// confirm asks before an action: y or enter confirms a harmless one; for a
+// dangerous one Cancel is focused, so only y (or tab, enter) confirms.
 func (m *Model) confirm(title string, body []line, okLabel string, danger bool, onYes func() tea.Cmd) tea.Cmd {
-	return m.open(&dialogModal{title: title, body: body, buttons: []string{"Cancel", okLabel}, danger: danger,
+	idx := 1
+	if danger {
+		idx = 0
+	}
+	return m.open(&dialogModal{title: title, body: body, buttons: []string{"Cancel", okLabel}, idx: idx, yes: okLabel, danger: danger,
 		choose: func(label string) tea.Cmd {
 			if label == okLabel {
 				return onYes()
@@ -310,7 +327,7 @@ func (m *Model) actionForm(rs []resource.Resource, act resource.Action, f resour
 		case len(fld.Options) > 0:
 			v := fld.Value
 			strs[fld.Key] = &v
-			fields = append(fields, huh.NewSelect[string]().Title(fld.Label).Inline(true).
+			fields = append(fields, huh.NewSelect[string]().Title(fld.Label).Inline(len(f.Fields) > 1).
 				Options(huh.NewOptions(fld.Options...)...).Value(strs[fld.Key]))
 		default:
 			v := fld.Value
@@ -466,13 +483,16 @@ func (m *Model) choiceMenu(rs []resource.Resource, act resource.Action, ch resou
 			note = "suggested – " + note
 		}
 		items = append(items, menuItem{label: c.Label, note: note, key: c.Key, run: func() tea.Cmd {
+			if len(c.Ask) > 0 { // one or two fields, then run
+				return m.actionForm(rs, act, resource.Form{Fields: c.Ask})
+			}
 			return m.execute(rs, act.Verb, func(ctx context.Context, r resource.Resource) error {
 				return act.RunWith(ctx, m.sess, r, c.Values)
 			})
 		}})
 	}
 	if act.Form != nil {
-		items = append(items, menuItem{label: "other…", key: 'o', run: func() tea.Cmd {
+		items = append(items, menuItem{label: cmp.Or(ch.Other, "other…"), key: 'o', run: func() tea.Cmd {
 			sess := m.sess
 			return func() tea.Msg {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -482,7 +502,11 @@ func (m *Model) choiceMenu(rs []resource.Resource, act resource.Action, ch resou
 			}
 		}})
 	}
-	title := strings.TrimSuffix(strings.TrimSuffix(act.Name, " (admin)"), "…") + " · " + describeTargets(rs)
+	name := act.Name // "Set properties… (volume set)" → "Set properties"
+	if i := strings.IndexAny(name, "…("); i > 0 {
+		name = strings.TrimSpace(name[:i])
+	}
+	title := name + " · " + describeTargets(rs)
 	return m.open(&menuModal{title: title, intro: intro, items: items})
 }
 
@@ -591,7 +615,11 @@ func (m *Model) showPlans(plans []resource.DeletePlan) tea.Cmd {
 	if len(blockers) > 0 {
 		buttons = append(buttons, "Show blockers")
 	}
-	return m.open(&dialogModal{title: "delete · " + describeTargets(targets), body: body, buttons: buttons, danger: !m.opts.ReadOnly,
+	yes := ""
+	if len(buttons) > 1 && buttons[1] != "Show blockers" {
+		yes = buttons[1]
+	}
+	return m.open(&dialogModal{title: "delete · " + describeTargets(targets), body: body, buttons: buttons, yes: yes, danger: !m.opts.ReadOnly,
 		choose: func(choice string) tea.Cmd {
 			switch {
 			case choice == "Show blockers":

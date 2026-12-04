@@ -115,6 +115,39 @@ func withSuggestion(opts []Choice, sug Choice) []Choice {
 	return append([]Choice{sug}, opts...)
 }
 
+// volumeSetChoices: change one property – a single field to fill in, or a
+// toggle that applies at once.
+func volumeSetChoices(ctx context.Context, s *cloud.Session, r Resource) (Choices, error) {
+	v := r.Raw.(volumes.Volume)
+	bootable, readonly := v.Bootable == "true", strings.EqualFold(v.Metadata["readonly"], "true")
+	mode := map[bool]string{true: "read-only", false: "read-write"}[readonly]
+	boot := map[bool]string{true: "bootable", false: "not bootable"}[bootable]
+	ch := Choices{
+		Context: []string{fmt.Sprintf("%d GiB · %s · %s · %s", v.Size, cmp.Or(v.VolumeType, "no type"), boot, mode)},
+		Options: []Choice{
+			{Key: 'n', Label: "name…", Note: cmp.Or(v.Name, "(none)"), Ask: []Field{{Key: "name", Label: "Name", Value: v.Name}}},
+			{Key: 'd', Label: "description…", Ask: []Field{{Key: "description", Label: "Description", Value: v.Description}}},
+			{Key: 's', Label: "size…", Note: fmt.Sprintf("now %d GiB, can only grow", v.Size),
+				Ask: []Field{{Key: "size", Label: "Size in GiB", Value: strconv.Itoa(v.Size)}}},
+		},
+		Other: "all fields…",
+	}
+	if types, err := volumeTypeNames(ctx, s); err == nil && len(types) > 1 {
+		ch.Options = append(ch.Options, Choice{Key: 't', Label: "type…", Note: "retype, now " + cmp.Or(v.VolumeType, "none"),
+			Ask: []Field{
+				{Key: "type", Label: "Type", Value: v.VolumeType, Options: withFirst(types, v.VolumeType)},
+				{Key: "migration", Label: "Migrate the data if the backend changes?", Value: "never", Options: []string{"never", "on-demand"}},
+			}})
+	}
+	ch.Options = append(ch.Options,
+		Choice{Key: 'b', Label: map[bool]string{true: "make not bootable", false: "make bootable"}[bootable],
+			Values: map[string]string{"bootable": strconv.FormatBool(!bootable)}},
+		Choice{Key: 'r', Label: map[bool]string{true: "make read-write", false: "make read-only"}[readonly],
+			Values: map[string]string{"readonly": strconv.FormatBool(!readonly)}},
+	)
+	return ch, nil
+}
+
 // volumeStateChoices: what Cinder records and what o9s found, the state to
 // reset to (based on whether the attached servers still exist) and the
 // usual alternatives.
@@ -204,6 +237,7 @@ func volumeOps() []Action {
 	return []Action{
 		{
 			ID: "set", Key: 'e', Name: "Set properties… (volume set)", Verb: "Updating", Single: true,
+			Choices: volumeSetChoices,
 			Form: func(ctx context.Context, s *cloud.Session, r Resource) (Form, error) {
 				v := r.Raw.(volumes.Volume)
 				types, err := volumeTypeNames(ctx, s)
@@ -232,6 +266,20 @@ func volumeOps() []Action {
 					return err
 				}
 				v := r.Raw.(volumes.Volume)
+				// Fields that are not given stay as they are (quick picks
+				// change one thing).
+				val := func(k, current string) string {
+					if x, ok := in[k]; ok {
+						return x
+					}
+					return current
+				}
+				in = map[string]string{
+					"name": val("name", v.Name), "description": val("description", v.Description),
+					"size": val("size", strconv.Itoa(v.Size)), "type": in["type"], "migration": val("migration", "never"),
+					"bootable": val("bootable", strconv.FormatBool(v.Bootable == "true")),
+					"readonly": val("readonly", strconv.FormatBool(strings.EqualFold(v.Metadata["readonly"], "true"))),
+				}
 				if in["name"] != v.Name || in["description"] != v.Description {
 					name, desc := in["name"], in["description"]
 					if err := volumes.Update(ctx, c, r.ID, volumes.UpdateOpts{Name: &name, Description: &desc}).Err; err != nil {
